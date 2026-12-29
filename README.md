@@ -43,13 +43,17 @@ src/
 ├── config/                     # env (Zod), prisma, logger
 ├── common/
 │   ├── errors/AppError.ts      # AppError + các subclass
-│   ├── middlewares/            # asyncHandler, validate, error, notFound
+│   ├── middlewares/            # asyncHandler, validate, authenticate, authorize, error, notFound
 │   ├── types/                  # Express augmentation, auth types
 │   └── utils/                  # password, token, response, request
 ├── modules/
 │   ├── auth/                   # auth.{dto,service,controller,routes}.ts + refresh-token.repository.ts
-│   │   └── middlewares/        # authenticate, authorize
-│   ├── users/                  # user.{dto,repository,service,controller,routes}.ts + index.ts
+│   ├── users/                  # 3 thực thể + façade, tách biệt khỏi events
+│   │   ├── domain/             # roles.ts, base.user.ts, admin.ts, organizer.ts, customer.ts
+│   │   ├── admin.{service,controller,routes}.ts
+│   │   ├── organizer.service.ts / customer.service.ts
+│   │   ├── user.{dto,repository,service,controller,routes}.ts
+│   │   └── index.ts            # façade: ROLES, policies, services, routers
 │   └── events/                 # event.{dto,repository,service,controller,routes}.ts + index.ts
 ├── routes.ts                   # mount các module router + /health
 ├── app.ts                      # tạo Express app (dễ test)
@@ -66,7 +70,8 @@ prisma/
 | Error Middleware | `src/common/middlewares/error.ts` | Xử lý `AppError`, `ZodError` → 400 kèm `details`, lỗi JWT → 401, Prisma `P2002` → 409 / `P2025` → 404, còn lại → 500 |
 | Zod Validation | `src/common/middlewares/validate.ts`, `src/modules/*/*.dto.ts` | Parse `body/query/params` → `req.validated` |
 | DTO / Mapper | `src/modules/*/*.dto.ts` | Schema Zod + `toUserResponse`, `toEventResponse`, `toTicketTypeResponse` — không lộ `passwordHash` |
-| Auth / AuthZ | `src/modules/auth/middlewares/` | JWT Bearer + load user & `user_roles` mới nhất từ DB, RBAC `ADMIN`/`ORGANIZER`/`CUSTOMER` |
+| Auth / AuthZ | `src/common/middlewares/{authenticate,authorize}.middleware.ts` | JWT Bearer + load user & `user_roles` mới nhất từ DB qua façade `modules/users`, RBAC `ADMIN`/`ORGANIZER`/`CUSTOMER` |
+| 3 thực thể user | `src/modules/users/domain/` | `Admin`, `Organizer`, `Customer` kế thừa `UserRoleEntity`; mỗi thực thể có service riêng (`admin.service.ts`, `organizer.service.ts`, `customer.service.ts`) |
 
 **Response format**:
 
@@ -92,9 +97,13 @@ Bất biến được đảm bảo ở **cả service và DB** (trong `migration
 ## Auth & phân quyền
 
 - `argon2id` hash mật khẩu; đăng ký luôn gán role `CUSTOMER` qua `user_roles`.
-- Access token JWT (15m) gửi qua `Authorization: Bearer <token>`; `authenticate` verify chữ ký rồi load user + `user_roles` từ DB (role mới nhất, chặn `SUSPENDED`).
+- Access token JWT (15m) gửi qua `Authorization: Bearer <token>`; `authenticate` verify chữ ký rồi load user + `user_roles` từ DB qua façade `modules/users` (role mới nhất, chặn `SUSPENDED`).
 - Refresh token JWT (7d, có `jti`) lưu **SHA-256 hash** trong `refresh_tokens`; khi refresh **rotate** trong transaction, logout thu hồi token.
-- RBAC: `ADMIN` (duyệt sự kiện, quản lý user), `ORGANIZER` (tạo/quản lý sự kiện & loại vé của mình), `CUSTOMER` (mua vé ở các phase sau).
+- **3 thực thể nằm rõ trong `src/modules/users/domain/`**, tách biệt khỏi `modules/events`:
+  - `Admin` (`admin.service.ts`): quản lý/suspend user, cấp/thu hồi role, duyệt sự kiện.
+  - `Organizer` (`organizer.service.ts`): tạo sự kiện, sở hữu event & loại vé của mình (`ownsEvent`, `canManageEvent`).
+  - `Customer` (`customer.service.ts`): khách đặt vé (`canPurchaseTickets`, dùng ở module `orders` sau này).
+- `modules/events` **không import `userRepository`, không hardcode chuỗi role**: chỉ gọi policy của `users` qua `src/modules/users/index.ts` và tự kiểm tra ownership/nghiệp vụ sự kiện.
 
 ## Endpoints
 
@@ -110,6 +119,8 @@ Bất biến được đảm bảo ở **cả service và DB** (trong `migration
 | GET | `/api/v1/users/:id` | ADMIN hoặc chính mình | Chi tiết user |
 | PATCH | `/api/v1/users/:id` | ADMIN hoặc chính mình | Cập nhật `name`, `email`, `password` |
 | DELETE | `/api/v1/users/:id` | ADMIN | Xoá user (không self-delete) |
+| PATCH | `/api/v1/admin/users/:id/status` | ADMIN | Kích hoạt / tạm khoá user (đồng thời thu hồi refresh token) |
+| PUT | `/api/v1/admin/users/:id/roles` | ADMIN | Cấp/thu hồi role `ADMIN`/`ORGANIZER`/`CUSTOMER` |
 | GET | `/api/v1/events` | public | Sự kiện `APPROVED` (`?q=&page=&limit=`, SQL thuần ILIKE) |
 | GET | `/api/v1/events/mine` | ORGANIZER | Sự kiện của mình (mọi trạng thái) |
 | GET | `/api/v1/events/:id` | public / owner / ADMIN | Chi tiết sự kiện + loại vé + tồn kho |
@@ -154,7 +165,7 @@ DATABASE_URL="postgresql://postgres:postgres@localhost:5432/rest_api_test?schema
 TEST_DATABASE_URL="postgresql://postgres:postgres@localhost:5432/rest_api_test?schema=public" make test
 ```
 
-Bộ test (`tests/api.test.ts`, 14 ca) kiểm tra: health/validation/error format, register với `CUSTOMER`, login/refresh rotation/logout, chặn `SUSPENDED`, RBAC, không lộ `passwordHash`, luồng Organizer tạo → Admin duyệt → public tìm kiếm ILIKE, tạo loại vé + inventory atomic, ownership, và CHECK constraint của DB.
+Bộ test (`tests/api.test.ts` + `tests/users-domain.test.ts`, 20 ca) kiểm tra: health/validation/error format, register với `CUSTOMER`, login/refresh rotation/logout, chặn `SUSPENDED`, RBAC, suspend & cấp/thu hồi role qua `/admin/users`, 3 thực thể domain `Admin`/`Organizer`/`Customer`, không lộ `passwordHash`, luồng Organizer tạo → Admin duyệt → public tìm kiếm ILIKE, tạo loại vé + inventory atomic, ownership, và CHECK constraint của DB.
 
 ## Docker
 

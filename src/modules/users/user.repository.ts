@@ -1,4 +1,4 @@
-import type { Prisma, RoleCode, User } from '@prisma/client';
+import type { Prisma, RoleCode, User, UserStatus } from '@prisma/client';
 import { prisma } from '../../config/prisma.js';
 
 export type UserWithRoles = User & {
@@ -36,6 +36,29 @@ export class UserRepository {
 
   count(): Promise<number> {
     return prisma.user.count();
+  }
+
+  /** Đổi trạng thái và thu hồi mọi refresh token trong cùng transaction. */
+  setStatusAndRevokeTokens(id: string, status: UserStatus): Promise<UserWithRoles> {
+    return prisma
+      .$transaction([
+        prisma.user.update({ where: { id }, data: { status }, include: userInclude }),
+        prisma.refreshToken.deleteMany({ where: { userId: id } }),
+      ])
+      .then(([user]) => user);
+  }
+
+  findRolesByCodes(codes: RoleCode[]): Promise<Array<{ id: string; code: RoleCode }>> {
+    return prisma.role.findMany({ where: { code: { in: codes } }, select: { id: true, code: true } });
+  }
+
+  /** Thay toàn bộ role của user trong 1 transaction. */
+  replaceRoles(id: string, roleIds: string[]): Promise<UserWithRoles> {
+    return prisma.$transaction(async (tx) => {
+      await tx.userRole.deleteMany({ where: { userId: id } });
+      await tx.userRole.createMany({ data: roleIds.map((roleId) => ({ userId: id, roleId })) });
+      return tx.user.findUniqueOrThrow({ where: { id }, include: userInclude });
+    });
   }
 }
 

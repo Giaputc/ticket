@@ -1,9 +1,10 @@
-import type { RoleCode } from '@prisma/client';
+import type { RoleCode, UserStatus } from '@prisma/client';
 
 export interface AuthUser {
   id: string;
   email: string;
   roles: RoleCode[];
+  status: UserStatus;
 }
 
 export interface ValidatedRequest {

@@ -235,6 +235,76 @@ describe('Users & RBAC', () => {
       .set('Authorization', `Bearer ${adminAuth.accessToken}`);
     expect(remove.status).toBe(200);
   });
+
+  it('ADMIN suspends user and revokes refresh tokens via /admin/users/:id/status', async () => {
+    const { auth: admin } = await createUserWithRole('admin@test.local', 'ADMIN');
+    const bob = await registerUser('bob@test.local');
+
+    const forbidden = await request(app)
+      .patch(`/api/v1/admin/users/${bob.user.id}/status`)
+      .set('Authorization', `Bearer ${bob.accessToken}`)
+      .send({ status: 'SUSPENDED' });
+    expect(forbidden.status).toBe(403);
+
+    const suspended = await request(app)
+      .patch(`/api/v1/admin/users/${bob.user.id}/status`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({ status: 'SUSPENDED' });
+    expect(suspended.status).toBe(200);
+    expect(suspended.body.data.status).toBe('SUSPENDED');
+
+    const me = await request(app)
+      .get('/api/v1/auth/me')
+      .set('Authorization', `Bearer ${bob.accessToken}`);
+    expect(me.status).toBe(401);
+
+    const refresh = await request(app)
+      .post('/api/v1/auth/refresh')
+      .send({ refreshToken: bob.refreshToken });
+    expect(refresh.status).toBe(401);
+  });
+
+  it('ADMIN grants/revokes ORGANIZER role via /admin/users/:id/roles', async () => {
+    const { auth: admin } = await createUserWithRole('admin@test.local', 'ADMIN');
+    const bob = await registerUser('bob@test.local');
+
+    const forbidden = await request(app)
+      .put(`/api/v1/admin/users/${bob.user.id}/roles`)
+      .set('Authorization', `Bearer ${bob.accessToken}`)
+      .send({ roles: ['ORGANIZER'] });
+    expect(forbidden.status).toBe(403);
+
+    const selfChange = await request(app)
+      .put(`/api/v1/admin/users/${admin.user.id}/roles`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({ roles: ['ORGANIZER'] });
+    expect(selfChange.status).toBe(400);
+
+    const granted = await request(app)
+      .put(`/api/v1/admin/users/${bob.user.id}/roles`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({ roles: ['CUSTOMER', 'ORGANIZER'] });
+    expect(granted.status).toBe(200);
+    expect(granted.body.data.roles).toEqual(expect.arrayContaining(['CUSTOMER', 'ORGANIZER']));
+
+    const created = await request(app)
+      .post('/api/v1/events')
+      .set('Authorization', `Bearer ${bob.accessToken}`)
+      .send(eventInput);
+    expect(created.status).toBe(201);
+
+    const revoked = await request(app)
+      .put(`/api/v1/admin/users/${bob.user.id}/roles`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({ roles: ['CUSTOMER'] });
+    expect(revoked.status).toBe(200);
+
+    const afterRevoke = await request(app)
+      .post('/api/v1/events')
+      .set('Authorization', `Bearer ${bob.accessToken}`)
+      .send(eventInput);
+    expect(afterRevoke.status).toBe(403);
+  });
 });
 
 describe('Events & Ticket Types (nghiệp vụ đầu tiên)', () => {

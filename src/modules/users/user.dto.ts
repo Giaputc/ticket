@@ -21,9 +21,19 @@ export const updateUserSchema = z
     message: 'At least one field must be provided',
   });
 
+export const updateUserStatusSchema = z.object({
+  status: z.enum(['ACTIVE', 'SUSPENDED']),
+});
+
+export const updateUserRolesSchema = z.object({
+  roles: z.array(z.enum(['ADMIN', 'ORGANIZER', 'CUSTOMER'])).min(1).max(3),
+});
+
 export type UserIdParams = z.infer<typeof userIdParamsSchema>;
 export type UserListQuery = z.infer<typeof userListQuerySchema>;
 export type UpdateUserInput = z.infer<typeof updateUserSchema>;
+export type UpdateUserStatusInput = z.infer<typeof updateUserStatusSchema>;
+export type UpdateUserRolesInput = z.infer<typeof updateUserRolesSchema>;
 
 export interface UserResponseDTO {
   id: string;

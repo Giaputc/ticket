@@ -1,13 +1,14 @@
 import type { Request, Response } from 'express';
-import type { UpdateUserInput, UserIdParams, UserListQuery } from './user.dto.js';
 import { asyncHandler } from '../../common/middlewares/asyncHandler.js';
-import { userService } from './user.service.js';
 import { getActor } from '../../common/utils/request.js';
 import { sendSuccess } from '../../common/utils/response.js';
+import { adminService } from './admin.service.js';
+import type { UpdateUserInput, UserIdParams, UserListQuery } from './user.dto.js';
+import { userService } from './user.service.js';
 
 export const userController = {
   list: asyncHandler(async (req: Request, res: Response) => {
-    const result = await userService.list(req.validated.query as UserListQuery);
+    const result = await adminService.listUsers(req.validated.query as UserListQuery, getActor(req));
     sendSuccess(res, result);
   }),
 
@@ -25,7 +26,7 @@ export const userController = {
 
   remove: asyncHandler(async (req: Request, res: Response) => {
     const { id } = req.validated.params as UserIdParams;
-    const result = await userService.remove(id, getActor(req));
+    const result = await adminService.deleteUser(id, getActor(req));
     sendSuccess(res, result);
   }),
 };

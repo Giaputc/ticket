@@ -1,30 +1,17 @@
+import { ConflictError, ForbiddenError, NotFoundError } from '../../common/errors/AppError.js';
 import type { AuthUser } from '../../common/types/auth.js';
-import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../../common/errors/AppError.js';
 import { hashPassword } from '../../common/utils/password.js';
-import { toUserResponse, type UpdateUserInput, type UserListQuery, type UserResponseDTO } from './user.dto.js';
+import { toUserEntitiesFromRecord, toUserEntities } from './domain/index.js';
+import { toUserResponse, type UpdateUserInput, type UserResponseDTO } from './user.dto.js';
 import { userRepository, type UserRepository } from './user.repository.js';
 
-export interface PaginatedUsers {
-  items: UserResponseDTO[];
-  total: number;
-  page: number;
-  limit: number;
-}
-
+/** Nghiệp vụ chung của tài khoản: tự xem/sửa profile + tra cứu danh tính cho middleware. */
 export class UserService {
   constructor(private readonly users: UserRepository) {}
 
-  async list(query: UserListQuery): Promise<PaginatedUsers> {
-    const [items, total] = await Promise.all([
-      this.users.findMany((query.page - 1) * query.limit, query.limit),
-      this.users.count(),
-    ]);
-    return {
-      items: items.map(toUserResponse),
-      total,
-      page: query.page,
-      limit: query.limit,
-    };
+  async findPrincipalById(id: string): Promise<AuthUser | null> {
+    const user = await this.users.findById(id);
+    return user ? toUserEntitiesFromRecord(user) : null;
   }
 
   async getById(id: string, actor: AuthUser): Promise<UserResponseDTO> {
@@ -56,22 +43,16 @@ export class UserService {
     return toUserResponse(user);
   }
 
-  async remove(id: string, actor: AuthUser): Promise<UserResponseDTO> {
-    if (id === actor.id) {
-      throw new BadRequestError('You cannot delete your own account');
-    }
-    const user = await this.users.findById(id);
-    if (!user) {
-      throw new NotFoundError('User not found');
-    }
-    return toUserResponse(await this.users.delete(id));
-  }
-
   private assertCanAccess(id: string, actor: AuthUser): void {
-    if (!actor.roles.includes('ADMIN') && actor.id !== id) {
+    if (!toUserEntities(actor).admin.canManageUsers() && actor.id !== id) {
       throw new ForbiddenError('You can only access your own user profile');
     }
   }
 }
 
 export const userService = new UserService(userRepository);
+
+/** Điểm truy cập duy nhất để middleware nạp danh tính từ module users. */
+export function findPrincipalById(id: string): Promise<AuthUser | null> {
+  return userService.findPrincipalById(id);
+}

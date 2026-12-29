@@ -1,5 +1,6 @@
 import type { AuthUser } from '../../common/types/auth.js';
-import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../../common/errors/AppError.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../../common/errors/AppError.js';
+import { adminService, organizerService } from '../users/index.js';
 import {
   toEventResponse,
   toTicketTypeResponse,
@@ -20,15 +21,14 @@ export interface PaginatedEvents {
   limit: number;
 }
 
+/** Chỉ lo nghiệp vụ sự kiện & tồn kho; quyền của 3 thực thể lấy từ façade modules/users. */
 export class EventService {
   constructor(private readonly events: EventRepository) {}
 
   /** Organizer gửi sự kiện mới ở trạng thái PENDING chờ Admin duyệt. */
   async create(input: CreateEventInput, actor: AuthUser): Promise<EventResponseDTO> {
-    if (!actor.roles.includes('ORGANIZER')) {
-      throw new ForbiddenError('Only ORGANIZER can create events');
-    }
-    const event = await this.events.create(actor.id, input, 'PENDING');
+    const organizer = organizerService.assertCanCreateEvents(actor);
+    const event = await this.events.create(organizer.id, input, 'PENDING');
     return toEventResponse(event);
   }
 
@@ -44,19 +44,14 @@ export class EventService {
   }
 
   async listMine(actor: AuthUser): Promise<EventResponseDTO[]> {
-    if (!actor.roles.includes('ORGANIZER')) {
-      throw new ForbiddenError('Only ORGANIZER can list own events');
-    }
-    const events = await this.events.findByOrganizer(actor.id);
+    const organizer = organizerService.assertCanCreateEvents(actor);
+    const events = await this.events.findByOrganizer(organizer.id);
     return events.map(toEventResponse);
   }
 
   async getById(id: string, actor?: AuthUser): Promise<EventResponseDTO> {
     const event = await this.events.findById(id);
-    if (!event) {
-      throw new NotFoundError('Event not found');
-    }
-    if (!this.canView(event.status, event.organizerId, actor)) {
+    if (!event || !organizerService.canViewEvent(actor, event.status, event.organizerId)) {
       // Ẩn sự kiện chưa duyệt khỏi công chúng.
       throw new NotFoundError('Event not found');
     }
@@ -68,7 +63,7 @@ export class EventService {
     if (!event) {
       throw new NotFoundError('Event not found');
     }
-    this.assertOwner(event.organizerId, actor);
+    organizerService.assertCanManageEvent(actor, event.organizerId);
     if (event.status !== 'PENDING' && event.status !== 'DRAFT') {
       throw new ConflictError('Only PENDING or DRAFT events can be edited');
     }
@@ -90,7 +85,7 @@ export class EventService {
     if (!event) {
       throw new NotFoundError('Event not found');
     }
-    this.assertOwner(event.organizerId, actor);
+    organizerService.assertCanManageEvent(actor, event.organizerId);
     if (event.status !== 'APPROVED') {
       throw new ConflictError('Ticket types can only be added to APPROVED events');
     }
@@ -102,9 +97,7 @@ export class EventService {
   }
 
   async review(eventId: string, input: ReviewEventInput, actor: AuthUser): Promise<EventResponseDTO> {
-    if (!actor.roles.includes('ADMIN')) {
-      throw new ForbiddenError('Only ADMIN can review events');
-    }
+    adminService.assertAdmin(actor);
     const updated = await this.events.review(eventId, input.status);
     if (updated === 0) {
       const exists = await this.events.findById(eventId);
@@ -114,22 +107,6 @@ export class EventService {
       throw new ConflictError('Only PENDING events can be reviewed');
     }
     return toEventResponse((await this.events.findById(eventId))!);
-  }
-
-  private assertOwner(organizerId: string, actor: AuthUser): void {
-    if (organizerId !== actor.id && !actor.roles.includes('ADMIN')) {
-      throw new ForbiddenError('You can only manage your own events');
-    }
-  }
-
-  private canView(status: EventResponseDTO['status'], organizerId: string, actor?: AuthUser): boolean {
-    if (status === 'APPROVED') {
-      return true;
-    }
-    if (!actor) {
-      return false;
-    }
-    return actor.roles.includes('ADMIN') || (actor.roles.includes('ORGANIZER') && organizerId === actor.id);
   }
 }
 
