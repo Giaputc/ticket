@@ -1,0 +1,153 @@
+# ============================================================
+# TỔNG HỢP API TEST — Layered REST API
+# Chạy được với: VS Code REST Client, JetBrains HTTP Client, Thunder Client, Postman...
+# Base: http://localhost:3000  (make up && make seed trước khi test)
+#
+# Cách dùng:
+#   1. Chạy ### 3 (Login) → copy "accessToken", "refreshToken", "user.id" từ response
+#      điền vào @token, @refreshToken, @userId bên dưới.
+#   2. Chạy ### 11 (Create task) → copy "id" điền vào @taskId.
+#   3. Chạy các request còn lại theo thứ tự tuỳ ý.
+# File cố ý KHÔNG dùng script xử lý response riêng của từng client để tương thích mọi HTTP client.
+# ============================================================
+
+@baseUrl = http://localhost:3000
+@email = admin@example.com
+@password = Admin@12345
+@newEmail = test-user@gmail.com
+@password_user=Password@123
+@token =eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhNjkzOGU5OC0wZGM0LTQ2NjUtOWM1OC1lNjYwMjIwNjkwNjMiLCJyb2xlIjoiVVNFUiIsImlhdCI6MTc5ODU0NjU4OCwiZXhwIjoxNzk4NTQ3NDg4LCJpc3MiOiJsYXllcmVkLXJlc3QtYXBpIn0.tcxK3iqqXsfcumnk9mQAaBMR1yFhZZL_hrmVKqEkTsI
+@refreshToken =eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhNjkzOGU5OC0wZGM0LTQ2NjUtOWM1OC1lNjYwMjIwNjkwNjMiLCJqdGkiOiI5YjRjY2YxNC1iOTNhLTRjMDEtYjJjMy02ZmI0MjhjZGY1NjgiLCJpYXQiOjE3OTg1NDY1ODgsImV4cCI6MTc5OTE1MTM4OCwiaXNzIjoibGF5ZXJlZC1yZXN0LWFwaSJ9.k2zsp5VbJ86BlCAsdiduncSdMWxz3zbQw7UyAsM44PE
+@userId =
+@taskId =
+
+### 1. Health check — GET /health  (200)
+GET {{baseUrl}}/health
+
+### 2. Đăng ký tài khoản mới — POST /api/v1/auth/register  (201)
+# role luôn là USER; trả về accessToken + refreshToken, KHÔNG trả passwordHash
+# Chạy lại lần 2 sẽ bị 409 CONFLICT nếu email đã tồn tại → đổi @newEmail ở trên.
+POST {{baseUrl}}/api/v1/auth/register
+Content-Type: application/json
+
+{
+  "email": "{{newEmail}}",
+  "name": "Test User",
+  "password": "Password@123"
+}
+
+### 3. Đăng nhập — POST /api/v1/auth/login  (200)
+# Tài khoản seed: admin@example.com / Admin@12345, user@example.com / User@12345
+# Copy accessToken / refreshToken / user.id từ response vào các biến ở đầu file.
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{newEmail}}",
+  "password": "{{password_user}}"
+}
+
+### 4. Thông tin tài khoản hiện tại — GET /api/v1/auth/me  (200, cần Bearer)
+GET {{baseUrl}}/api/v1/auth/me
+Authorization: Bearer {{token}}
+
+### 5. Làm mới token (rotate) — POST /api/v1/auth/refresh  (200)
+# Refresh token cũ bị vô hiệu hóa; copy refreshToken mới vào @refreshToken, accessToken mới vào @token
+POST {{baseUrl}}/api/v1/auth/refresh
+Content-Type: application/json
+
+{
+  "refreshToken": "{{refreshToken}}"
+}
+
+### 6. Đăng xuất (thu hồi refresh token) — POST /api/v1/auth/logout  (200)
+POST {{baseUrl}}/api/v1/auth/logout
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "refreshToken": "{{refreshToken}}"
+}
+
+### 7. Danh sách users — GET /api/v1/users  (200, chỉ ADMIN)
+GET {{baseUrl}}/api/v1/users?page=1&limit=20
+Authorization: Bearer {{token}}
+
+### 8. Chi tiết user — GET /api/v1/users/:id  (200, ADMIN hoặc chính mình)
+GET {{baseUrl}}/api/v1/users/{{userId}}
+Authorization: Bearer {{token}}
+
+### 9. Cập nhật user — PATCH /api/v1/users/:id  (200, ADMIN hoặc chính mình)
+# Chỉ ADMIN được đổi "role"
+PATCH {{baseUrl}}/api/v1/users/{{userId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "name": "Updated Name"
+}
+
+### 10. Xoá user — DELETE /api/v1/users/:id  (200, chỉ ADMIN, không self-delete)
+# Dán userId của tài khoản khác (từ ### 2 hoặc ### 7) vào @userId trước khi chạy
+DELETE {{baseUrl}}/api/v1/users/{{userId}}
+Authorization: Bearer {{token}}
+
+### 11. Tạo task — POST /api/v1/tasks  (201)
+# Copy "id" từ response vào @taskId để chạy ### 15, 15b, 15c
+POST {{baseUrl}}/api/v1/tasks
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "title": "Viết tài liệu API",
+  "description": "Kiểm thử đầy đủ các endpoint",
+  "status": "TODO"
+}
+
+### 12. Danh sách task (Prisma) — GET /api/v1/tasks  (200)
+# ownerId tự động là user hiện tại; ADMIN thấy tất cả
+GET {{baseUrl}}/api/v1/tasks?page=1&limit=20&status=TODO
+Authorization: Bearer {{token}}
+
+### 13. Tìm kiếm task (SQL thuần ILIKE) — GET /api/v1/tasks?q=...  (200)
+GET {{baseUrl}}/api/v1/tasks?q=tài%20liệu&page=1&limit=10
+Authorization: Bearer {{token}}
+
+### 14. Thống kê task theo status (SQL thuần GROUP BY) — GET /api/v1/tasks/stats  (200)
+GET {{baseUrl}}/api/v1/tasks/stats
+Authorization: Bearer {{token}}
+
+### 15. Chi tiết task — GET /api/v1/tasks/:id  (200)
+# Chỉ owner hoặc ADMIN mới truy cập được (403 nếu user khác)
+GET {{baseUrl}}/api/v1/tasks/{{taskId}}
+Authorization: Bearer {{token}}
+
+### 15b. Cập nhật task — PATCH /api/v1/tasks/:id  (200)
+PATCH {{baseUrl}}/api/v1/tasks/{{taskId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "title": "Viết tài liệu API (đã cập nhật)",
+  "status": "IN_PROGRESS"
+}
+
+### 15c. Xoá task — DELETE /api/v1/tasks/:id  (200)
+DELETE {{baseUrl}}/api/v1/tasks/{{taskId}}
+Authorization: Bearer {{token}}
+
+### 16. Thử lỗi validation (Zod) — POST /api/v1/auth/register  (400 VALIDATION_ERROR)
+# Ca test tiêu cực cố ý: email sai định dạng + name quá ngắn
+POST {{baseUrl}}/api/v1/auth/register
+Content-Type: application/json
+
+{
+  "email": "khong-phai-email",
+  "name": "A"
+}
+
+### 17. Thử lỗi xác thực — GET /api/v1/auth/me  (401 UNAUTHORIZED)
+GET {{baseUrl}}/api/v1/auth/me
+
+### 18. Thử route không tồn tại — GET /api/v1/not-found  (404 NOT_FOUND)
+GET {{baseUrl}}/api/v1/not-found
