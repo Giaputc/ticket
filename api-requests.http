@@ -1,13 +1,14 @@
 # ============================================================
-# TỔNG HỢP API TEST — Event Ticket Booking System
+# TỔNG HỢP API TEST — Event Ticket Booking System (mô hình B: Organization)
 # Chạy được với: VS Code REST Client, JetBrains HTTP Client, Thunder Client, Postman...
 # Base: http://localhost:3000  (make up && make seed trước khi test)
 #
 # Cách dùng:
-#   1. Chạy ### 3 (Login organizer) → copy "accessToken" điền vào @organizerToken.
-#   2. Chạy ### 3b (Login admin) → copy "accessToken" điền vào @adminToken.
-#   3. Chạy ### 11 (Tạo sự kiện) → copy "id" điền vào @eventId.
-#   4. Chạy ### 15 (Duyệt sự kiện), rồi ### 16 (Tạo loại vé).
+#   1. Chạy ### 3 (Login OWNER) → copy "accessToken" vào @ownerToken.
+#   2. Chạy ### 3b (Login system ADMIN) → copy "accessToken" vào @adminToken.
+#   3. Chạy ### 8 (Tổ chức của tôi) → copy "id" vào @orgId.
+#   4. Chạy ### 16 (Tạo sự kiện) → copy "id" vào @eventId.
+#   5. Chạy ### 20 (Duyệt sự kiện), rồi ### 21 (Tạo loại vé).
 # File cố ý KHÔNG dùng script xử lý response riêng của từng client để tương thích mọi HTTP client.
 # ============================================================
 
@@ -15,18 +16,19 @@
 @newEmail = test-customer@example.com
 @password_user = Password@123
 @adminToken =
-@organizerToken =
+@ownerToken =
+@memberToken =
 @customerToken =
 @refreshToken =
 @userId =
+@orgId =
 @eventId =
 
 ### 1. Health check — GET /health  (200)
 GET {{baseUrl}}/health
 
 ### 2. Đăng ký tài khoản mới — POST /api/v1/auth/register  (201)
-# role luôn là CUSTOMER; trả về accessToken + refreshToken, KHÔNG trả passwordHash
-# Chạy lại lần 2 sẽ bị 409 CONFLICT nếu email đã tồn tại → đổi @newEmail ở trên.
+# Tạo Identity + profile Customer (roles = [], orgMemberships = []); KHÔNG trả passwordHash
 POST {{baseUrl}}/api/v1/auth/register
 Content-Type: application/json
 
@@ -36,8 +38,8 @@ Content-Type: application/json
   "password": "{{password_user}}"
 }
 
-### 3. Đăng nhập Organizer — POST /api/v1/auth/login  (200)
-# Copy "accessToken" vào @organizerToken
+### 3. Đăng nhập OWNER tổ chức — POST /api/v1/auth/login  (200)
+# Copy "accessToken" vào @ownerToken
 POST {{baseUrl}}/api/v1/auth/login
 Content-Type: application/json
 
@@ -46,7 +48,7 @@ Content-Type: application/json
   "password": "User@12345"
 }
 
-### 3b. Đăng nhập Admin — POST /api/v1/auth/login  (200)
+### 3b. Đăng nhập system ADMIN — POST /api/v1/auth/login  (200)
 # Copy "accessToken" vào @adminToken
 POST {{baseUrl}}/api/v1/auth/login
 Content-Type: application/json
@@ -56,7 +58,17 @@ Content-Type: application/json
   "password": "Admin@12345"
 }
 
-### 3c. Đăng nhập Customer — POST /api/v1/auth/login  (200)
+### 3c. Đăng nhập MEMBER tổ chức — POST /api/v1/auth/login  (200)
+# Copy "accessToken" vào @memberToken
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "member@example.com",
+  "password": "User@12345"
+}
+
+### 3d. Đăng nhập Customer — POST /api/v1/auth/login  (200)
 # Copy "accessToken" vào @customerToken
 POST {{baseUrl}}/api/v1/auth/login
 Content-Type: application/json
@@ -68,7 +80,7 @@ Content-Type: application/json
 
 ### 4. Thông tin tài khoản hiện tại — GET /api/v1/auth/me  (200, cần Bearer)
 GET {{baseUrl}}/api/v1/auth/me
-Authorization: Bearer {{organizerToken}}
+Authorization: Bearer {{ownerToken}}
 
 ### 5. Làm mới token (rotate) — POST /api/v1/auth/refresh  (200)
 # Refresh token cũ bị vô hiệu hóa; copy refreshToken mới vào @refreshToken
@@ -81,61 +93,91 @@ Content-Type: application/json
 
 ### 6. Đăng xuất (thu hồi refresh token) — POST /api/v1/auth/logout  (200)
 POST {{baseUrl}}/api/v1/auth/logout
-Authorization: Bearer {{organizerToken}}
+Authorization: Bearer {{ownerToken}}
 Content-Type: application/json
 
 {
   "refreshToken": "{{refreshToken}}"
 }
 
-### 7. Danh sách users — GET /api/v1/users  (200, chỉ ADMIN)
-GET {{baseUrl}}/api/v1/users?page=1&limit=20
-Authorization: Bearer {{adminToken}}
+### 7. Danh sách tổ chức — GET /api/v1/organizations  (public)
+GET {{baseUrl}}/api/v1/organizations?page=1&limit=20
 
-### 8. Chi tiết user — GET /api/v1/users/:id  (200, ADMIN hoặc chính mình)
-GET {{baseUrl}}/api/v1/users/{{userId}}
-Authorization: Bearer {{adminToken}}
+### 8. Tổ chức của tôi — GET /api/v1/organizations/mine  (200, Bearer)
+# Copy "data[0].id" vào @orgId
+GET {{baseUrl}}/api/v1/organizations/mine
+Authorization: Bearer {{ownerToken}}
 
-### 9. Cập nhật user — PATCH /api/v1/users/:id  (200, ADMIN hoặc chính mình)
-PATCH {{baseUrl}}/api/v1/users/{{userId}}
-Authorization: Bearer {{adminToken}}
+### 9. Tạo tổ chức — POST /api/v1/organizations  (201, người tạo thành OWNER)
+POST {{baseUrl}}/api/v1/organizations
+Authorization: Bearer {{customerToken}}
 Content-Type: application/json
 
 {
-  "name": "Updated Name"
+  "name": "My New Organization",
+  "taxCode": "0312345678",
+  "plan": "FREE"
 }
 
-### 10. Xoá user — DELETE /api/v1/users/:id  (200, chỉ ADMIN, không self-delete)
-DELETE {{baseUrl}}/api/v1/users/{{userId}}
-Authorization: Bearer {{adminToken}}
+### 10. Chi tiết tổ chức — GET /api/v1/organizations/:orgId  (200)
+GET {{baseUrl}}/api/v1/organizations/{{orgId}}
+Authorization: Bearer {{ownerToken}}
 
-### 10b. Khoá / mở khoá user — PATCH /api/v1/admin/users/:id/status  (200, chỉ ADMIN)
-# Khi SUSPENDED: token hiện tại bị chặn + mọi refresh token bị thu hồi
-PATCH {{baseUrl}}/api/v1/admin/users/{{userId}}/status
-Authorization: Bearer {{adminToken}}
+### 11. Cập nhật tổ chức — PATCH /api/v1/organizations/:orgId  (org ADMIN/OWNER)
+PATCH {{baseUrl}}/api/v1/organizations/{{orgId}}
+Authorization: Bearer {{ownerToken}}
 Content-Type: application/json
 
 {
-  "status": "SUSPENDED"
+  "name": "Tech Events Co. Ltd.",
+  "plan": "ENTERPRISE"
 }
 
-### 10c. Cấp / thu hồi role — PUT /api/v1/admin/users/:id/roles  (200, chỉ ADMIN)
-# Ví dụ cấp ORGANIZER cho user để tạo sự kiện; không tự đổi role của chính mình
-PUT {{baseUrl}}/api/v1/admin/users/{{userId}}/roles
-Authorization: Bearer {{adminToken}}
+### 12. Thêm thành viên — POST /api/v1/organizations/:orgId/members  (org ADMIN/OWNER)
+# Copy @userId từ /api/v1/users (chỉ system ADMIN xem được)
+POST {{baseUrl}}/api/v1/organizations/{{orgId}}/members
+Authorization: Bearer {{ownerToken}}
 Content-Type: application/json
 
 {
-  "roles": ["CUSTOMER", "ORGANIZER"]
+  "userId": "{{userId}}",
+  "role": "MEMBER"
 }
 
-### 11. Tạo sự kiện — POST /api/v1/events  (201, chỉ ORGANIZER, status = PENDING)
-# Copy "id" từ response vào @eventId để chạy ### 13, 14, 15, 16
+### 13. Đổi vai trò thành viên — PATCH /api/v1/organizations/:orgId/members/:userId
+PATCH {{baseUrl}}/api/v1/organizations/{{orgId}}/members/{{userId}}
+Authorization: Bearer {{ownerToken}}
+Content-Type: application/json
+
+{
+  "role": "ADMIN"
+}
+
+### 14. Xoá thành viên — DELETE /api/v1/organizations/:orgId/members/:userId
+DELETE {{baseUrl}}/api/v1/organizations/{{orgId}}/members/{{userId}}
+Authorization: Bearer {{ownerToken}}
+
+### 15. Profile khách hàng — GET /api/v1/customers/me  (Bearer)
+GET {{baseUrl}}/api/v1/customers/me
+Authorization: Bearer {{customerToken}}
+
+### 15b. Cập nhật số điện thoại — PATCH /api/v1/customers/me
+PATCH {{baseUrl}}/api/v1/customers/me
+Authorization: Bearer {{customerToken}}
+Content-Type: application/json
+
+{
+  "phone": "0912345678"
+}
+
+### 16. Tạo sự kiện — POST /api/v1/events  (201, thành viên tổ chức, status = PENDING)
+# Copy "id" từ response vào @eventId để chạy ### 18, 19, 20, 21
 POST {{baseUrl}}/api/v1/events
-Authorization: Bearer {{organizerToken}}
+Authorization: Bearer {{ownerToken}}
 Content-Type: application/json
 
 {
+  "organizationId": "{{orgId}}",
   "title": "Tech Conference 2027",
   "description": "Hội nghị công nghệ dành cho lập trình viên",
   "location": "TP. Hồ Chí Minh",
@@ -143,18 +185,18 @@ Content-Type: application/json
   "endAt": "2027-06-01T17:00:00Z"
 }
 
-### 12. Danh sách sự kiện đã duyệt — GET /api/v1/events  (public)
+### 17. Danh sách sự kiện đã duyệt — GET /api/v1/events  (public)
 # Tìm kiếm bằng SQL thuần ILIKE trên title/location
 GET {{baseUrl}}/api/v1/events?q=conference&page=1&limit=20
 
-### 13. Sự kiện của tôi — GET /api/v1/events/mine  (ORGANIZER)
+### 18. Sự kiện của các tổ chức mình thuộc — GET /api/v1/events/mine  (Bearer)
 GET {{baseUrl}}/api/v1/events/mine
-Authorization: Bearer {{organizerToken}}
+Authorization: Bearer {{ownerToken}}
 
-### 14. Chi tiết sự kiện — GET /api/v1/events/:id  (public nếu APPROVED)
+### 19. Chi tiết sự kiện — GET /api/v1/events/:id  (public nếu APPROVED)
 GET {{baseUrl}}/api/v1/events/{{eventId}}
 
-### 15. Admin duyệt sự kiện — PATCH /api/v1/admin/events/:id/review  (200, chỉ ADMIN)
+### 20. System ADMIN duyệt sự kiện — PATCH /api/v1/admin/events/:id/review  (200, chỉ system ADMIN)
 # Chỉ chuyển được PENDING → APPROVED hoặc REJECTED
 PATCH {{baseUrl}}/api/v1/admin/events/{{eventId}}/review
 Authorization: Bearer {{adminToken}}
@@ -164,10 +206,10 @@ Content-Type: application/json
   "status": "APPROVED"
 }
 
-### 16. Tạo loại vé + tồn kho — POST /api/v1/events/:id/ticket-types  (201, organizer chủ event)
+### 21. Tạo loại vé + tồn kho — POST /api/v1/events/:id/ticket-types  (201, thành viên tổ chức)
 # Transaction tạo ticket_types + inventories (total = available = totalQuantity)
 POST {{baseUrl}}/api/v1/events/{{eventId}}/ticket-types
-Authorization: Bearer {{organizerToken}}
+Authorization: Bearer {{ownerToken}}
 Content-Type: application/json
 
 {
@@ -179,7 +221,30 @@ Content-Type: application/json
   "saleEndAt": "2027-05-31T23:59:00Z"
 }
 
-### 17. Thử lỗi validation (Zod) — POST /api/v1/auth/register  (400 VALIDATION_ERROR)
+### 22. Danh sách users — GET /api/v1/users  (chỉ system ADMIN)
+GET {{baseUrl}}/api/v1/users?page=1&limit=20
+Authorization: Bearer {{adminToken}}
+
+### 23. Khoá / mở khoá user — PATCH /api/v1/admin/users/:id/status  (chỉ system ADMIN)
+PATCH {{baseUrl}}/api/v1/admin/users/{{userId}}/status
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "status": "SUSPENDED"
+}
+
+### 24. Cấp / thu hồi system role — PUT /api/v1/admin/users/:id/roles  (chỉ system ADMIN)
+# roles = [] để thu hồi; quyền theo tổ chức được quản lý ở /organizations/:orgId/members
+PUT {{baseUrl}}/api/v1/admin/users/{{userId}}/roles
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "roles": ["ADMIN"]
+}
+
+### 25. Thử lỗi validation (Zod) — POST /api/v1/auth/register  (400 VALIDATION_ERROR)
 POST {{baseUrl}}/api/v1/auth/register
 Content-Type: application/json
 
@@ -188,8 +253,8 @@ Content-Type: application/json
   "name": "A"
 }
 
-### 18. Thử lỗi xác thực — GET /api/v1/auth/me  (401 UNAUTHORIZED)
+### 26. Thử lỗi xác thực — GET /api/v1/auth/me  (401 UNAUTHORIZED)
 GET {{baseUrl}}/api/v1/auth/me
 
-### 19. Thử route không tồn tại — GET /api/v1/not-found  (404 NOT_FOUND)
+### 27. Thử route không tồn tại — GET /api/v1/not-found  (404 NOT_FOUND)
 GET {{baseUrl}}/api/v1/not-found

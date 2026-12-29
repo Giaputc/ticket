@@ -4,54 +4,65 @@ import { hashPassword } from '../src/common/utils/password.js';
 
 const prisma = new PrismaClient();
 
+async function upsertUser(
+  email: string,
+  name: string,
+  passwordHash: string,
+  options: { systemAdmin?: boolean } = {},
+) {
+  const user = await prisma.user.upsert({
+    where: { email },
+    update: { name, status: 'ACTIVE' },
+    create: {
+      email,
+      name,
+      passwordHash,
+      customerProfile: { create: {} },
+      ...(options.systemAdmin
+        ? { userRoles: { create: [{ role: { connect: { code: 'ADMIN' } } }] } }
+        : {}),
+    },
+  });
+  return user;
+}
+
 async function main() {
-  for (const code of ['ADMIN', 'ORGANIZER', 'CUSTOMER'] as const) {
-    await prisma.role.upsert({ where: { code }, update: {}, create: { code } });
-  }
+  // System role (toàn hệ thống); vai trò theo tổ chức nằm ở org_members.
+  const adminRole = await prisma.role.upsert({ where: { code: 'ADMIN' }, update: {}, create: { code: 'ADMIN' } });
 
   const adminPassword = await hashPassword('Admin@12345');
   const userPassword = await hashPassword('User@12345');
 
-  const admin = await prisma.user.upsert({
-    where: { email: 'admin@example.com' },
-    update: { name: 'Admin', status: 'ACTIVE' },
-    create: { email: 'admin@example.com', name: 'Admin', passwordHash: adminPassword },
+  const admin = await upsertUser('admin@example.com', 'System Admin', adminPassword, { systemAdmin: true });
+  const owner = await upsertUser('organizer@example.com', 'Org Owner', userPassword);
+  const member = await upsertUser('member@example.com', 'Org Member', userPassword);
+  await upsertUser('user@example.com', 'Demo Customer', userPassword);
+
+  const existingOrg = await prisma.organization.findFirst({ where: { name: 'Tech Events Co.' } });
+  const organization =
+    existingOrg ??
+    (await prisma.organization.create({ data: { name: 'Tech Events Co.', plan: 'PRO', taxCode: '0312345678' } }));
+
+  await prisma.orgMember.upsert({
+    where: { organizationId_userId: { organizationId: organization.id, userId: owner.id } },
+    update: { role: 'OWNER' },
+    create: { organizationId: organization.id, userId: owner.id, role: 'OWNER' },
   });
-  await prisma.userRole.upsert({
-    where: { userId_roleId: { userId: admin.id, roleId: (await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } })).id } },
-    update: {},
-    create: { userId: admin.id, roleId: (await prisma.role.findUniqueOrThrow({ where: { code: 'ADMIN' } })).id },
+  await prisma.orgMember.upsert({
+    where: { organizationId_userId: { organizationId: organization.id, userId: member.id } },
+    update: { role: 'MEMBER' },
+    create: { organizationId: organization.id, userId: member.id, role: 'MEMBER' },
   });
 
-  const organizer = await prisma.user.upsert({
-    where: { email: 'organizer@example.com' },
-    update: { name: 'Organizer', status: 'ACTIVE' },
-    create: { email: 'organizer@example.com', name: 'Organizer', passwordHash: userPassword },
-  });
-  const organizerRole = await prisma.role.findUniqueOrThrow({ where: { code: 'ORGANIZER' } });
-  await prisma.userRole.upsert({
-    where: { userId_roleId: { userId: organizer.id, roleId: organizerRole.id } },
-    update: {},
-    create: { userId: organizer.id, roleId: organizerRole.id },
-  });
+  // Gắn khách mẫu vào tổ chức (tuỳ chọn, theo thiết kế customer.entity.ts)
+  const demoCustomer = await prisma.customer.findUniqueOrThrow({ where: { userId: (await prisma.user.findUniqueOrThrow({ where: { email: 'user@example.com' } })).id } });
+  await prisma.customer.update({ where: { id: demoCustomer.id }, data: { organizationId: organization.id } });
 
-  const customer = await prisma.user.upsert({
-    where: { email: 'user@example.com' },
-    update: { name: 'Demo Customer', status: 'ACTIVE' },
-    create: { email: 'user@example.com', name: 'Demo Customer', passwordHash: userPassword },
-  });
-  const customerRole = await prisma.role.findUniqueOrThrow({ where: { code: 'CUSTOMER' } });
-  await prisma.userRole.upsert({
-    where: { userId_roleId: { userId: customer.id, roleId: customerRole.id } },
-    update: {},
-    create: { userId: customer.id, roleId: customerRole.id },
-  });
-
-  const existingEvent = await prisma.event.findFirst({ where: { organizerId: organizer.id } });
+  const existingEvent = await prisma.event.findFirst({ where: { organizationId: organization.id } });
   if (!existingEvent) {
     const event = await prisma.event.create({
       data: {
-        organizerId: organizer.id,
+        organizationId: organization.id,
         title: 'Tech Conference 2026',
         description: 'Hội nghị công nghệ dành cho lập trình viên',
         location: 'TP. Hồ Chí Minh',
@@ -81,9 +92,11 @@ async function main() {
     console.log('Seeded event:', event.title);
   }
 
+  console.log('Seeded system role:', adminRole.code);
   console.log(
-    'Seeded users: admin@example.com / Admin@12345, organizer@example.com / User@12345, user@example.com / User@12345',
+    'Seeded users: admin@example.com / Admin@12345 (ADMIN), organizer@example.com & member@example.com & user@example.com / User@12345',
   );
+  console.log('Seeded organization: Tech Events Co. (OWNER: organizer, MEMBER: member)');
 }
 
 main()

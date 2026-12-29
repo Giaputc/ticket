@@ -1,6 +1,6 @@
-import type { RoleCode, UserStatus } from '@prisma/client';
+import type { OrgRole, RoleCode, UserStatus } from '@prisma/client';
 import { z } from 'zod';
-import type { UserWithRoles } from './user.repository.js';
+import type { UserWithRelations } from './user.repository.js';
 
 export const userIdParamsSchema = z.object({
   id: z.string().uuid(),
@@ -25,8 +25,9 @@ export const updateUserStatusSchema = z.object({
   status: z.enum(['ACTIVE', 'SUSPENDED']),
 });
 
+/** System role: hiện chỉ ADMIN; tổ chức dùng org_members.role riêng. */
 export const updateUserRolesSchema = z.object({
-  roles: z.array(z.enum(['ADMIN', 'ORGANIZER', 'CUSTOMER'])).min(1).max(3),
+  roles: z.array(z.enum(['ADMIN'])).max(1),
 });
 
 export type UserIdParams = z.infer<typeof userIdParamsSchema>;
@@ -41,18 +42,22 @@ export interface UserResponseDTO {
   name: string;
   status: UserStatus;
   roles: RoleCode[];
+  orgMemberships: Array<{ organizationId: string; role: OrgRole }>;
+  customerId: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
 
 /** Mapper: không bao giờ trả passwordHash ra ngoài. */
-export function toUserResponse(user: UserWithRoles): UserResponseDTO {
+export function toUserResponse(user: UserWithRelations): UserResponseDTO {
   return {
     id: user.id,
     email: user.email,
     name: user.name,
     status: user.status,
     roles: user.userRoles.map((ur) => ur.role.code),
+    orgMemberships: user.orgMemberships,
+    customerId: user.customerProfile?.id ?? null,
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
   };

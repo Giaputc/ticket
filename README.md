@@ -1,8 +1,8 @@
 # Event Ticket Booking System — TypeScript + Node.js REST API
 
-REST API đặt vé sự kiện xây theo **Module-based + Layered Architecture** (`routes → controller → service → repository`) với Prisma + SQL thuần, Zod, Custom Error / Error Middleware, DTO & Response Mapper, JWT Access/Refresh + RBAC (`ADMIN` / `ORGANIZER` / `CUSTOMER`), Docker Compose và Makefile.
+REST API đặt vé sự kiện xây theo **Module-based + Layered Architecture** (`routes → controller → service → repository`) với Prisma + SQL thuần, Zod, Custom Error / Error Middleware, DTO & Response Mapper, JWT Access/Refresh + RBAC 2 tầng (**system `ADMIN`** và **vai trò tổ chức `OWNER`/`ADMIN`/`MEMBER`**), Docker Compose và Makefile.
 
-> Đang triển khai theo đặc tả `week1-2.drawio`: **DB + Auth/Users + nghiệp vụ đầu tiên `Events & Ticket Types`** đã xong; các nghiệp vụ `Orders → Payments → Tickets/Check-in` sẽ nối tiếp trên nền schema này.
+> Mô hình **B — Organization + Membership + Customer Profile**: `users` là Identity, `organizations` + `org_members` quản lý tổ chức/sự kiện, `customers` là profile mua vé. Đang triển khai theo `week1-2.drawio`: **DB + Auth/Users/Organizations/Customers + nghiệp vụ đầu tiên `Events & Ticket Types`** đã xong; `Orders → Payments → Tickets/Check-in` nối tiếp trên nền schema này.
 
 ## Yêu cầu
 
@@ -16,18 +16,19 @@ REST API đặt vé sự kiện xây theo **Module-based + Layered Architecture*
 cp .env.example .env
 make install          # npm install + prisma generate
 make up               # docker compose up -d --build (api + postgres)
-make seed             # seed roles + 3 tài khoản + 1 sự kiện mẫu
+make seed             # seed system role + tổ chức + thành viên + 1 sự kiện mẫu
 ```
 
 API: `http://localhost:3000` · Healthcheck: `GET /health` · Xem thêm `api-requests.http`.
 
 Tài khoản seed:
 
-| Email | Mật khẩu | Role |
+| Email | Mật khẩu | Vai trò |
 |---|---|---|
-| `admin@example.com` | `Admin@12345` | `ADMIN` |
-| `organizer@example.com` | `User@12345` | `ORGANIZER` |
-| `user@example.com` | `User@12345` | `CUSTOMER` |
+| `admin@example.com` | `Admin@12345` | System role `ADMIN` (duyệt sự kiện, quản trị Identity) |
+| `organizer@example.com` | `User@12345` | `OWNER` của `Tech Events Co.` |
+| `member@example.com` | `User@12345` | `MEMBER` của `Tech Events Co.` |
+| `user@example.com` | `User@12345` | Customer (profile mua vé) |
 
 Chạy local không dùng Docker cho API (PostgreSQL vẫn qua `make up`):
 
@@ -43,23 +44,29 @@ src/
 ├── config/                     # env (Zod), prisma, logger
 ├── common/
 │   ├── errors/AppError.ts      # AppError + các subclass
-│   ├── middlewares/            # asyncHandler, validate, authenticate, authorize, error, notFound
+│   ├── middlewares/            # asyncHandler, validate, error, notFound
 │   ├── types/                  # Express augmentation, auth types
 │   └── utils/                  # password, token, response, request
 ├── modules/
-│   ├── auth/                   # auth.{dto,service,controller,routes}.ts + refresh-token.repository.ts
-│   ├── users/                  # 3 thực thể + façade, tách biệt khỏi events
-│   │   ├── domain/             # roles.ts, base.user.ts, admin.ts, organizer.ts, customer.ts
-│   │   ├── admin.{service,controller,routes}.ts
-│   │   ├── organizer.service.ts / customer.service.ts
-│   │   ├── user.{dto,repository,service,controller,routes}.ts
-│   │   └── index.ts            # façade: ROLES, policies, services, routers
+│   ├── auth/                   # auth.{dto,service,controller,routes}.ts, refresh-token.repository.ts
+│   │   └── guards/             # authenticate.guard.ts, is-admin.guard.ts, is-org-member.guard.ts
+│   ├── users/                  # Identity: user.entity.ts, user.{dto,repository,service,controller,routes}.ts
+│   │   ├── admin.{service,controller,routes}.ts   # quản trị system role & status
+│   │   └── index.ts            # façade
+│   ├── organizations/          # Organization & Membership
+│   │   ├── organization.entity.ts, org-member.entity.ts
+│   │   ├── organization.{dto,repository,service,controller,routes}.ts
+│   │   └── index.ts            # façade (cung cấp policy canManageEvents cho events)
+│   ├── customers/              # Profile khách hàng
+│   │   ├── customer.entity.ts
+│   │   ├── customer.{dto,repository,service,controller,routes}.ts
+│   │   └── index.ts            # façade (assertCanPurchase cho orders)
 │   └── events/                 # event.{dto,repository,service,controller,routes}.ts + index.ts
 ├── routes.ts                   # mount các module router + /health
 ├── app.ts                      # tạo Express app (dễ test)
 └── server.ts                   # bootstrap + graceful shutdown
 prisma/
-├── schema.prisma               # 14 bảng theo ERD + outbox_events
+├── schema.prisma               # 17 bảng (ERD + organizations, org_members, customers, outbox_events)
 ├── migrations/*_init/          # kèm CHECK constraints & partial unique index
 └── seed.ts
 ```
@@ -69,9 +76,9 @@ prisma/
 | Custom Error | `src/common/errors/AppError.ts` | `AppError` + `BadRequestError`, `ValidationError`, `UnauthorizedError`, `ForbiddenError`, `NotFoundError`, `ConflictError` |
 | Error Middleware | `src/common/middlewares/error.ts` | Xử lý `AppError`, `ZodError` → 400 kèm `details`, lỗi JWT → 401, Prisma `P2002` → 409 / `P2025` → 404, còn lại → 500 |
 | Zod Validation | `src/common/middlewares/validate.ts`, `src/modules/*/*.dto.ts` | Parse `body/query/params` → `req.validated` |
-| DTO / Mapper | `src/modules/*/*.dto.ts` | Schema Zod + `toUserResponse`, `toEventResponse`, `toTicketTypeResponse` — không lộ `passwordHash` |
-| Auth / AuthZ | `src/common/middlewares/{authenticate,authorize}.middleware.ts` | JWT Bearer + load user & `user_roles` mới nhất từ DB qua façade `modules/users`, RBAC `ADMIN`/`ORGANIZER`/`CUSTOMER` |
-| 3 thực thể user | `src/modules/users/domain/` | `Admin`, `Organizer`, `Customer` kế thừa `UserRoleEntity`; mỗi thực thể có service riêng (`admin.service.ts`, `organizer.service.ts`, `customer.service.ts`) |
+| DTO / Mapper | `src/modules/*/*.dto.ts` | Schema Zod + `toUserResponse`, `toOrganizationResponse`, `toCustomerResponse`, `toEventResponse`, `toTicketTypeResponse` — không lộ `passwordHash` |
+| Auth / AuthZ | `src/modules/auth/guards/` | `authenticate` (JWT + load Identity/roles/memberships/customerId mới nhất từ DB), `isAdmin`, `isOrgMember(minRole)` |
+| Thực thể nghiệp vụ | `users/user.entity.ts`, `organizations/{organization,org-member}.entity.ts`, `customers/customer.entity.ts` | `UserEntity`, `OrganizationEntity`, `OrgMemberEntity` (`OWNER` > `ADMIN` > `MEMBER`), `CustomerEntity` |
 
 **Response format**:
 
@@ -82,12 +89,18 @@ prisma/
 
 ## Database (PostgreSQL)
 
-14 bảng: `users`, `roles`, `user_roles`, `refresh_tokens`, `events`, `ticket_types`, `inventories`, `discounts`, `orders`, `order_items`, `payments`, `tickets`, `checkin_logs`, `outbox_events`.
+17 bảng: `users`, `roles`, `user_roles`, `refresh_tokens`, `organizations`, `org_members`, `customers`, `events`, `ticket_types`, `inventories`, `discounts`, `orders`, `order_items`, `payments`, `tickets`, `checkin_logs`, `outbox_events`.
+
+- `users`: Identity (`email`, `password_hash`, `status`), không chứa role tổ chức.
+- `roles`/`user_roles`: **system role** duy nhất `ADMIN`; đăng ký công khai không gán role.
+- `organizations`: tên, mã số thuế, gói dịch vụ (`FREE` / `PRO` / `ENTERPRISE`), **sở hữu `events`**.
+- `org_members`: liên kết `User ↔ Organization` kèm `OrgRole` (`OWNER` / `ADMIN` / `MEMBER`), PK `(organization_id, user_id)`.
+- `customers`: profile mua hàng gắn 1-1 với `users.user_id` (+ `organization_id` tuỳ chọn); `orders.customer_id` & `tickets.customer_id` trỏ tới đây.
 
 Bất biến được đảm bảo ở **cả service và DB** (trong `migration.sql`):
 
 - `inventories.total = available + reserved + sold`, tất cả `>= 0`; reserve bằng `UPDATE ... WHERE available >= qty`.
-- `orders` unique `(user_id, endpoint, idempotency_key)` + `request_hash`, hết hạn sau 10 phút.
+- `orders` unique `(customer_id, endpoint, idempotency_key)` + `request_hash`, hết hạn sau 10 phút.
 - `payments.provider_ref` unique, `tickets.qr_token` unique random.
 - Partial unique index `checkin_logs(ticket_id) WHERE result = 'SUCCESS'` (mỗi vé check-in thành công 1 lần).
 - Tiền lưu dưới dạng **số nguyên đơn vị nhỏ nhất** (int).
@@ -96,50 +109,62 @@ Bất biến được đảm bảo ở **cả service và DB** (trong `migration
 
 ## Auth & phân quyền
 
-- `argon2id` hash mật khẩu; đăng ký luôn gán role `CUSTOMER` qua `user_roles`.
-- Access token JWT (15m) gửi qua `Authorization: Bearer <token>`; `authenticate` verify chữ ký rồi load user + `user_roles` từ DB qua façade `modules/users` (role mới nhất, chặn `SUSPENDED`).
+- `argon2id` hash mật khẩu; đăng ký công khai tạo **Identity + profile Customer**, không gán system role hay org membership.
+- Access token JWT (15m) gửi qua `Authorization: Bearer <token>`; `authenticate` verify chữ ký rồi load `UserEntity` (system roles + `orgMemberships` + `customerId`) từ DB qua façade `modules/users` (quyền mới nhất, chặn `SUSPENDED`).
 - Refresh token JWT (7d, có `jti`) lưu **SHA-256 hash** trong `refresh_tokens`; khi refresh **rotate** trong transaction, logout thu hồi token.
-- **3 thực thể nằm rõ trong `src/modules/users/domain/`**, tách biệt khỏi `modules/events`:
-  - `Admin` (`admin.service.ts`): quản lý/suspend user, cấp/thu hồi role, duyệt sự kiện.
-  - `Organizer` (`organizer.service.ts`): tạo sự kiện, sở hữu event & loại vé của mình (`ownsEvent`, `canManageEvent`).
-  - `Customer` (`customer.service.ts`): khách đặt vé (`canPurchaseTickets`, dùng ở module `orders` sau này).
-- `modules/events` **không import `userRepository`, không hardcode chuỗi role**: chỉ gọi policy của `users` qua `src/modules/users/index.ts` và tự kiểm tra ownership/nghiệp vụ sự kiện.
+- **2 tầng quyền**:
+  - System `ADMIN` (`isAdmin`): quản trị Identity, cấp/thu hồi system role, duyệt sự kiện; có quyền override trên mọi tổ chức.
+  - `isOrgMember(minRole)` / `OrganizationService.assertMembership`: lấy `orgId` từ `:orgId` hoặc `body.organizationId`, kiểm tra `OWNER` > `ADMIN` > `MEMBER`; `OWNER` xoá tổ chức, `ADMIN` quản lý thành viên, `MEMBER` tạo/sửa sự kiện & loại vé của tổ chức.
+- `modules/events` không import repository của users/organizations trực tiếp: gọi `organizationService.assertCanManageEvents()` / `canManageEvents()` qua façade `modules/organizations`; `modules/customers` cung cấp `assertCanPurchase()` cho `orders` sau này.
 
 ## Endpoints
 
 | Method | Path | Quyền | Mô tả |
 |---|---|---|---|
 | GET | `/health` | public | Healthcheck |
-| POST | `/api/v1/auth/register` | public | Đăng ký (`CUSTOMER`) |
+| POST | `/api/v1/auth/register` | public | Đăng ký Identity + Customer profile |
 | POST | `/api/v1/auth/login` | public | Đăng nhập → `accessToken`, `refreshToken` |
 | POST | `/api/v1/auth/refresh` | public | Rotate refresh token |
 | POST | `/api/v1/auth/logout` | Bearer | Thu hồi refresh token |
-| GET | `/api/v1/auth/me` | Bearer | Thông tin tài khoản + `roles` |
-| GET | `/api/v1/users` | ADMIN | Danh sách user (`?page=&limit=`) |
-| GET | `/api/v1/users/:id` | ADMIN hoặc chính mình | Chi tiết user |
-| PATCH | `/api/v1/users/:id` | ADMIN hoặc chính mình | Cập nhật `name`, `email`, `password` |
-| DELETE | `/api/v1/users/:id` | ADMIN | Xoá user (không self-delete) |
-| PATCH | `/api/v1/admin/users/:id/status` | ADMIN | Kích hoạt / tạm khoá user (đồng thời thu hồi refresh token) |
-| PUT | `/api/v1/admin/users/:id/roles` | ADMIN | Cấp/thu hồi role `ADMIN`/`ORGANIZER`/`CUSTOMER` |
+| GET | `/api/v1/auth/me` | Bearer | Thông tin tài khoản + `roles` + `orgMemberships` + `customerId` |
+| GET | `/api/v1/organizations` | public | Danh sách tổ chức (`?page=&limit=`) |
+| GET | `/api/v1/organizations/mine` | Bearer | Tổ chức mình là thành viên |
+| GET | `/api/v1/organizations/:orgId` | public / member | Chi tiết tổ chức + danh sách thành viên |
+| POST | `/api/v1/organizations` | Bearer | Tạo tổ chức (người tạo thành `OWNER`) |
+| PATCH | `/api/v1/organizations/:orgId` | org `ADMIN`/`OWNER` | Sửa tên, mã số thuế, gói dịch vụ |
+| DELETE | `/api/v1/organizations/:orgId` | org `OWNER` | Xoá tổ chức |
+| POST | `/api/v1/organizations/:orgId/members` | org `ADMIN`/`OWNER` | Thêm/cập nhật thành viên (`OWNER` chỉ do `OWNER` cấp) |
+| PATCH | `/api/v1/organizations/:orgId/members/:userId` | org `ADMIN`/`OWNER` | Đổi vai trò thành viên (không hạ OWNER cuối) |
+| DELETE | `/api/v1/organizations/:orgId/members/:userId` | org `ADMIN`/`OWNER` | Xoá thành viên |
+| GET | `/api/v1/customers/me` | Bearer | Profile khách của mình |
+| PATCH | `/api/v1/customers/me` | Bearer | Cập nhật `phone` |
+| GET | `/api/v1/users` | system `ADMIN` | Danh sách user (`?page=&limit=`) |
+| GET | `/api/v1/users/:id` | `ADMIN` hoặc chính mình | Chi tiết user |
+| PATCH | `/api/v1/users/:id` | `ADMIN` hoặc chính mình | Cập nhật `name`, `email`, `password` |
+| DELETE | `/api/v1/users/:id` | system `ADMIN` | Xoá user (không self-delete) |
+| PATCH | `/api/v1/admin/users/:id/status` | system `ADMIN` | Kích hoạt / tạm khoá (thu hồi refresh token) |
+| PUT | `/api/v1/admin/users/:id/roles` | system `ADMIN` | Cấp/thu hồi system role `ADMIN` (`[]` để thu hồi) |
 | GET | `/api/v1/events` | public | Sự kiện `APPROVED` (`?q=&page=&limit=`, SQL thuần ILIKE) |
-| GET | `/api/v1/events/mine` | ORGANIZER | Sự kiện của mình (mọi trạng thái) |
-| GET | `/api/v1/events/:id` | public / owner / ADMIN | Chi tiết sự kiện + loại vé + tồn kho |
-| POST | `/api/v1/events` | ORGANIZER | Tạo sự kiện (`PENDING` chờ duyệt) |
-| PATCH | `/api/v1/events/:id` | owner / ADMIN | Sửa sự kiện khi `PENDING`/`DRAFT` |
-| PATCH | `/api/v1/admin/events/:id/review` | ADMIN | Duyệt `PENDING → APPROVED/REJECTED` (conditional update) |
-| POST | `/api/v1/events/:id/ticket-types` | owner / ADMIN | Tạo loại vé + `inventories` trong 1 transaction (chỉ khi `APPROVED`) |
+| GET | `/api/v1/events/mine` | Bearer | Sự kiện của các tổ chức mình thuộc (mọi trạng thái) |
+| GET | `/api/v1/events/:id` | public / thành viên tổ chức | Chi tiết sự kiện + loại vé + tồn kho |
+| POST | `/api/v1/events` | thành viên tổ chức (`isOrgMember`) | Tạo sự kiện cho `organizationId` (`PENDING` chờ duyệt) |
+| PATCH | `/api/v1/events/:id` | thành viên tổ chức | Sửa sự kiện khi `PENDING`/`DRAFT` |
+| PATCH | `/api/v1/admin/events/:id/review` | system `ADMIN` | Duyệt `PENDING → APPROVED/REJECTED` (conditional update) |
+| POST | `/api/v1/events/:id/ticket-types` | thành viên tổ chức | Tạo loại vé + `inventories` trong 1 transaction (chỉ khi `APPROVED`) |
 
 ### Ví dụ curl
 
 ```bash
-curl -s -X POST http://localhost:3000/api/v1/auth/login \
+OWNER_TOKEN=$(curl -s -X POST http://localhost:3000/api/v1/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"email":"organizer@example.com","password":"User@12345"}'
+  -d '{"email":"organizer@example.com","password":"User@12345"}' | jq -r .data.accessToken)
 
-ORGANIZER_TOKEN="<accessToken từ login>"
+ORG_ID=$(curl -s http://localhost:3000/api/v1/organizations/mine \
+  -H "Authorization: Bearer $OWNER_TOKEN" | jq -r '.data[0].id')
+
 curl -s -X POST http://localhost:3000/api/v1/events \
-  -H "Authorization: Bearer $ORGANIZER_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"title":"Tech Conference 2027","location":"TP. Hồ Chí Minh","startAt":"2027-06-01T09:00:00Z","endAt":"2027-06-01T17:00:00Z"}'
+  -H "Authorization: Bearer $OWNER_TOKEN" -H 'Content-Type: application/json' \
+  -d "{\"organizationId\":\"$ORG_ID\",\"title\":\"Tech Conference 2027\",\"location\":\"TP. Hồ Chí Minh\",\"startAt\":\"2027-06-01T09:00:00Z\",\"endAt\":\"2027-06-01T17:00:00Z\"}"
 
 curl -s "http://localhost:3000/api/v1/events?q=conference"
 ```
@@ -165,7 +190,7 @@ DATABASE_URL="postgresql://postgres:postgres@localhost:5432/rest_api_test?schema
 TEST_DATABASE_URL="postgresql://postgres:postgres@localhost:5432/rest_api_test?schema=public" make test
 ```
 
-Bộ test (`tests/api.test.ts` + `tests/users-domain.test.ts`, 20 ca) kiểm tra: health/validation/error format, register với `CUSTOMER`, login/refresh rotation/logout, chặn `SUSPENDED`, RBAC, suspend & cấp/thu hồi role qua `/admin/users`, 3 thực thể domain `Admin`/`Organizer`/`Customer`, không lộ `passwordHash`, luồng Organizer tạo → Admin duyệt → public tìm kiếm ILIKE, tạo loại vé + inventory atomic, ownership, và CHECK constraint của DB.
+Bộ test (`tests/api.test.ts` + `tests/entities.test.ts`, 20 ca) kiểm tra: health/validation/error format, register tạo Identity + Customer profile, login/refresh rotation/logout, chặn `SUSPENDED`, system ADMIN RBAC, suspend & cấp/thu hồi role, quản trị tổ chức & phân cấp `OWNER`/`ADMIN`/`MEMBER` (guard + last OWNER), profile khách, 4 thực thể domain, không lộ `passwordHash`, luồng thành viên tổ chức tạo → system ADMIN duyệt → public tìm kiếm ILIKE, tạo loại vé + inventory atomic, và CHECK constraint của DB.
 
 ## Docker
 

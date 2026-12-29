@@ -15,10 +15,12 @@ const baseEventSchema = z.object({
   endAt: isoDate,
 });
 
-export const createEventSchema = baseEventSchema.refine(
-  (data) => new Date(data.endAt) > new Date(data.startAt),
-  { message: 'endAt must be after startAt', path: ['endAt'] },
-);
+export const createEventSchema = baseEventSchema
+  .extend({ organizationId: z.string().uuid() })
+  .refine((data) => new Date(data.endAt) > new Date(data.startAt), {
+    message: 'endAt must be after startAt',
+    path: ['endAt'],
+  });
 
 export const updateEventSchema = baseEventSchema.partial().refine(
   (data) => Object.keys(data).length > 0,
@@ -84,7 +86,7 @@ export interface TicketTypeResponseDTO {
 
 export interface EventResponseDTO {
   id: string;
-  organizerId: string;
+  organizationId: string;
   title: string;
   description: string | null;
   location: string;
@@ -121,7 +123,7 @@ export function toTicketTypeResponse(tt: TicketTypeWithInventory): TicketTypeRes
 export function toEventResponse(event: EventWithDetails): EventResponseDTO {
   return {
     id: event.id,
-    organizerId: event.organizerId,
+    organizationId: event.organizationId,
     title: event.title,
     description: event.description,
     location: event.location,

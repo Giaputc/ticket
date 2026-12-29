@@ -1,4 +1,4 @@
-import type { UserWithRoles } from '../users/user.repository.js';
+import type { UserWithRelations } from '../users/user.repository.js';
 import type { LoginInput, RegisterInput, RefreshInput } from './auth.dto.js';
 import { toUserResponse, type UserResponseDTO } from '../users/user.dto.js';
 import { ConflictError, NotFoundError, UnauthorizedError } from '../../common/errors/AppError.js';
@@ -30,12 +30,12 @@ export class AuthService {
     }
 
     const passwordHash = await hashPassword(input.password);
+    // Đăng ký công khai tạo Identity + profile Customer; KHÔNG gán system role hay org membership.
     const user = await this.users.create({
       email: input.email,
       name: input.name,
       passwordHash,
-      // Đăng ký công khai luôn gán CUSTOMER, tránh leo thang đặc quyền.
-      userRoles: { create: [{ role: { connect: { code: 'CUSTOMER' } } }] },
+      customerProfile: { create: {} },
     });
 
     return this.issueTokens(user);
@@ -98,7 +98,7 @@ export class AuthService {
     return toUserResponse(user);
   }
 
-  private async issueTokens(user: UserWithRoles): Promise<AuthResult> {
+  private async issueTokens(user: UserWithRelations): Promise<AuthResult> {
     const tokens = issueTokenPair({ id: user.id, roles: user.userRoles.map((ur) => ur.role.code) });
     await this.refreshTokens.create({
       tokenHash: hashToken(tokens.refreshToken),

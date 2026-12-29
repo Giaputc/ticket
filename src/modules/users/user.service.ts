@@ -1,17 +1,17 @@
 import { ConflictError, ForbiddenError, NotFoundError } from '../../common/errors/AppError.js';
 import type { AuthUser } from '../../common/types/auth.js';
 import { hashPassword } from '../../common/utils/password.js';
-import { toUserEntitiesFromRecord, toUserEntities } from './domain/index.js';
+import { toUserEntity } from './user.entity.js';
 import { toUserResponse, type UpdateUserInput, type UserResponseDTO } from './user.dto.js';
 import { userRepository, type UserRepository } from './user.repository.js';
 
-/** Nghiệp vụ chung của tài khoản: tự xem/sửa profile + tra cứu danh tính cho middleware. */
+/** Nghiệp vụ chung của Identity: tự xem/sửa profile + tra cứu danh tính cho guard. */
 export class UserService {
   constructor(private readonly users: UserRepository) {}
 
   async findPrincipalById(id: string): Promise<AuthUser | null> {
     const user = await this.users.findById(id);
-    return user ? toUserEntitiesFromRecord(user) : null;
+    return user ? this.users.toEntity(user) : null;
   }
 
   async getById(id: string, actor: AuthUser): Promise<UserResponseDTO> {
@@ -44,7 +44,7 @@ export class UserService {
   }
 
   private assertCanAccess(id: string, actor: AuthUser): void {
-    if (!toUserEntities(actor).admin.canManageUsers() && actor.id !== id) {
+    if (!toUserEntity(actor).isAdmin && actor.id !== id) {
       throw new ForbiddenError('You can only access your own user profile');
     }
   }
@@ -52,7 +52,7 @@ export class UserService {
 
 export const userService = new UserService(userRepository);
 
-/** Điểm truy cập duy nhất để middleware nạp danh tính từ module users. */
+/** Điểm truy cập duy nhất để authenticate guard nạp Identity từ module users. */
 export function findPrincipalById(id: string): Promise<AuthUser | null> {
   return userService.findPrincipalById(id);
 }

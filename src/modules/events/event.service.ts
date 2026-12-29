@@ -1,6 +1,8 @@
 import type { AuthUser } from '../../common/types/auth.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../../common/errors/AppError.js';
-import { adminService, organizerService } from '../users/index.js';
+import { adminService } from '../users/index.js';
+import { toUserEntity } from '../users/user.entity.js';
+import { organizationService } from '../organizations/index.js';
 import {
   toEventResponse,
   toTicketTypeResponse,
@@ -21,15 +23,14 @@ export interface PaginatedEvents {
   limit: number;
 }
 
-/** Chỉ lo nghiệp vụ sự kiện & tồn kho; quyền của 3 thực thể lấy từ façade modules/users. */
+/** Nghiệp vụ sự kiện & tồn kho; quyền theo tổ chức lấy từ module organizations. */
 export class EventService {
   constructor(private readonly events: EventRepository) {}
 
-  /** Organizer gửi sự kiện mới ở trạng thái PENDING chờ Admin duyệt. */
+  /** Thành viên tổ chức gửi sự kiện ở trạng thái PENDING chờ system ADMIN duyệt. */
   async create(input: CreateEventInput, actor: AuthUser): Promise<EventResponseDTO> {
-    const organizer = organizerService.assertCanCreateEvents(actor);
-    const event = await this.events.create(organizer.id, input, 'PENDING');
-    return toEventResponse(event);
+    organizationService.assertCanManageEvents(actor, input.organizationId);
+    return toEventResponse(await this.events.create(input, 'PENDING'));
   }
 
   list(query: EventListQuery): Promise<PaginatedEvents> {
@@ -44,14 +45,20 @@ export class EventService {
   }
 
   async listMine(actor: AuthUser): Promise<EventResponseDTO[]> {
-    const organizer = organizerService.assertCanCreateEvents(actor);
-    const events = await this.events.findByOrganizer(organizer.id);
+    const orgIds = toUserEntity(actor).organizationIds;
+    const events = await this.events.findByOrganizations(orgIds);
     return events.map(toEventResponse);
   }
 
   async getById(id: string, actor?: AuthUser): Promise<EventResponseDTO> {
     const event = await this.events.findById(id);
-    if (!event || !organizerService.canViewEvent(actor, event.status, event.organizerId)) {
+    if (!event) {
+      throw new NotFoundError('Event not found');
+    }
+    const visible =
+      event.status === 'APPROVED' ||
+      (actor !== undefined && organizationService.canManageEvents(actor, event.organizationId));
+    if (!visible) {
       // Ẩn sự kiện chưa duyệt khỏi công chúng.
       throw new NotFoundError('Event not found');
     }
@@ -63,7 +70,7 @@ export class EventService {
     if (!event) {
       throw new NotFoundError('Event not found');
     }
-    organizerService.assertCanManageEvent(actor, event.organizerId);
+    organizationService.assertCanManageEvents(actor, event.organizationId);
     if (event.status !== 'PENDING' && event.status !== 'DRAFT') {
       throw new ConflictError('Only PENDING or DRAFT events can be edited');
     }
@@ -85,7 +92,7 @@ export class EventService {
     if (!event) {
       throw new NotFoundError('Event not found');
     }
-    organizerService.assertCanManageEvent(actor, event.organizerId);
+    organizationService.assertCanManageEvents(actor, event.organizationId);
     if (event.status !== 'APPROVED') {
       throw new ConflictError('Ticket types can only be added to APPROVED events');
     }

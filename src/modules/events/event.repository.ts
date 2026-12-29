@@ -7,10 +7,10 @@ const detailsInclude = {
 } satisfies Prisma.EventInclude;
 
 export class EventRepository {
-  create(organizerId: string, input: CreateEventInput, status: EventStatus): Promise<EventWithDetails> {
+  create(input: CreateEventInput, status: EventStatus): Promise<EventWithDetails> {
     return prisma.event.create({
       data: {
-        organizerId,
+        organizationId: input.organizationId,
         title: input.title,
         description: input.description ?? null,
         location: input.location,
@@ -30,9 +30,9 @@ export class EventRepository {
     return prisma.event.findMany({ where: { id: { in: ids } }, include: detailsInclude });
   }
 
-  findByOrganizer(organizerId: string): Promise<EventWithDetails[]> {
+  findByOrganizations(organizationIds: string[]): Promise<EventWithDetails[]> {
     return prisma.event.findMany({
-      where: { organizerId },
+      where: { organizationId: { in: organizationIds } },
       orderBy: { createdAt: 'desc' },
       include: detailsInclude,
     });

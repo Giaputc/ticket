@@ -12,10 +12,16 @@ enum UserStatus {
   SUSPENDED
 }
 
+/** System role (tầng toàn hệ thống); quyền theo tổ chức nằm ở OrgRole. */
 enum RoleCode {
   ADMIN
-  ORGANIZER
-  CUSTOMER
+}
+
+/** Vai trò của User trong 1 Organization (mô hình OWNER/ADMIN/MEMBER). */
+enum OrgRole {
+  OWNER
+  ADMIN
+  MEMBER
 }
 
 enum EventStatus {
@@ -63,6 +69,7 @@ enum OutboxStatus {
   FAILED
 }
 
+/// Identity gốc: email, mật khẩu, trạng thái. Không chứa role tổ chức hay profile khách.
 model User {
   id           String     @id @default(uuid()) @db.Uuid
   email        String     @unique
@@ -72,12 +79,11 @@ model User {
   createdAt    DateTime   @default(now()) @map("created_at")
   updatedAt    DateTime   @updatedAt @map("updated_at")
 
-  userRoles     UserRole[]
-  refreshTokens RefreshToken[]
-  events        Event[]        @relation("EventOrganizer")
-  orders        Order[]
-  tickets       Ticket[]       @relation("TicketHolder")
-  checkinLogs   CheckinLog[]   @relation("CheckinScannedBy")
+  userRoles       UserRole[]
+  refreshTokens   RefreshToken[]
+  orgMemberships  OrgMember[]
+  customerProfile Customer?
+  checkinLogs     CheckinLog[]   @relation("CheckinScannedBy")
 
   @@map("users")
 }
@@ -116,23 +122,72 @@ model RefreshToken {
   @@map("refresh_tokens")
 }
 
+/// Tổ chức: tên, mã số thuế, gói dịch vụ; sở hữu sự kiện và thành viên quản trị.
+model Organization {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String
+  taxCode   String?  @map("tax_code")
+  plan      String   @default("FREE")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  members   OrgMember[]
+  events    Event[]
+  customers Customer[]
+
+  @@map("organizations")
+}
+
+/// Liên kết User <-> Organization kèm vai trò OWNER / ADMIN / MEMBER.
+model OrgMember {
+  organizationId String   @map("organization_id") @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  role           OrgRole  @default(MEMBER)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([organizationId, userId])
+  @@index([userId])
+  @@map("org_members")
+}
+
+/// Profile khách hàng (mua vé), gắn 1-1 với User; có thể gắn Organization nếu cần.
+model Customer {
+  id             String   @id @default(uuid()) @db.Uuid
+  userId         String   @unique @map("user_id") @db.Uuid
+  organizationId String?  @map("organization_id") @db.Uuid
+  phone          String?
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  orders       Order[]
+  tickets      Ticket[]
+
+  @@index([organizationId])
+  @@map("customers")
+}
+
 model Event {
-  id          String      @id @default(uuid()) @db.Uuid
-  organizerId String      @map("organizer_id") @db.Uuid
-  title       String
-  description String?
-  location    String
-  startAt     DateTime    @map("start_at")
-  endAt       DateTime    @map("end_at")
-  status      EventStatus @default(PENDING)
-  createdAt   DateTime    @default(now()) @map("created_at")
-  updatedAt   DateTime    @updatedAt @map("updated_at")
+  id             String      @id @default(uuid()) @db.Uuid
+  organizationId String      @map("organization_id") @db.Uuid
+  title          String
+  description    String?
+  location       String
+  startAt        DateTime    @map("start_at")
+  endAt          DateTime    @map("end_at")
+  status         EventStatus @default(PENDING)
+  createdAt      DateTime    @default(now()) @map("created_at")
+  updatedAt      DateTime    @updatedAt @map("updated_at")
 
-  organizer   User         @relation("EventOrganizer", fields: [organizerId], references: [id])
-  ticketTypes TicketType[]
-  discounts   Discount[]
+  organization Organization  @relation(fields: [organizationId], references: [id])
+  ticketTypes  TicketType[]
+  discounts    Discount[]
 
-  @@index([organizerId])
+  @@index([organizationId])
   @@index([status])
   @@map("events")
 }
@@ -190,7 +245,7 @@ model Discount {
 
 model Order {
   id             String      @id @default(uuid()) @db.Uuid
-  userId         String      @map("user_id") @db.Uuid
+  customerId     String      @map("customer_id") @db.Uuid
   status         OrderStatus @default(PENDING)
   totalAmount    Int         @map("total_amount")
   discountAmount Int         @default(0) @map("discount_amount")
@@ -202,12 +257,12 @@ model Order {
   createdAt      DateTime    @default(now()) @map("created_at")
   updatedAt      DateTime    @updatedAt @map("updated_at")
 
-  user     User        @relation(fields: [userId], references: [id])
+  customer Customer    @relation(fields: [customerId], references: [id])
   items    OrderItem[]
   payments Payment[]
   tickets  Ticket[]
 
-  @@unique([userId, endpoint, idempotencyKey])
+  @@unique([customerId, endpoint, idempotencyKey])
   @@index([status, expiresAt])
   @@map("orders")
 }
@@ -247,7 +302,7 @@ model Ticket {
   id           String       @id @default(uuid()) @db.Uuid
   orderId      String       @map("order_id") @db.Uuid
   ticketTypeId String       @map("ticket_type_id") @db.Uuid
-  userId       String       @map("user_id") @db.Uuid
+  customerId   String       @map("customer_id") @db.Uuid
   qrToken      String       @unique @map("qr_token")
   status       TicketStatus @default(ISSUED)
   checkedInAt  DateTime?    @map("checked_in_at")
@@ -255,10 +310,10 @@ model Ticket {
 
   order       Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
   ticketType  TicketType   @relation(fields: [ticketTypeId], references: [id])
-  user        User         @relation("TicketHolder", fields: [userId], references: [id])
+  customer    Customer     @relation(fields: [customerId], references: [id])
   checkinLogs CheckinLog[]
 
-  @@index([userId])
+  @@index([customerId])
   @@index([orderId])
   @@map("tickets")
 }
@@ -270,8 +325,8 @@ model CheckinLog {
   scannedAt DateTime      @default(now()) @map("scanned_at")
   result    CheckinResult
 
-  ticket         Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
-  scannedByUser  User   @relation("CheckinScannedBy", fields: [scannedBy], references: [id])
+  ticket        Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  scannedByUser User   @relation("CheckinScannedBy", fields: [scannedBy], references: [id])
 
   @@index([ticketId])
   @@map("checkin_logs")

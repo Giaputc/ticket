@@ -1,7 +1,7 @@
 import type { RoleCode } from '@prisma/client';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../../common/errors/AppError.js';
 import type { AuthUser } from '../../common/types/auth.js';
-import { Admin, toUserEntities } from './domain/index.js';
+import { toUserEntity } from './user.entity.js';
 import {
   toUserResponse,
   type UpdateUserRolesInput,
@@ -18,20 +18,14 @@ export interface PaginatedUsers {
   limit: number;
 }
 
-/** Nghiệp vụ riêng của thực thể ADMIN: quản trị tài khoản & phân quyền. */
+/** Nghiệp vụ riêng của system ADMIN: quản trị Identity & cấp/thu hồi system role. */
 export class AdminService {
   constructor(private readonly users: UserRepository) {}
 
-  assertAdmin(actor: AuthUser): Admin {
-    const admin = toUserEntities(actor).admin;
-    if (!admin.canManageUsers()) {
+  assertAdmin(actor: AuthUser): void {
+    if (!toUserEntity(actor).isAdmin) {
       throw new ForbiddenError('Only ADMIN can perform this action');
     }
-    return admin;
-  }
-
-  isAdmin(actor: AuthUser): boolean {
-    return toUserEntities(actor).admin.isAdmin;
   }
 
   async listUsers(query: UserListQuery, actor: AuthUser): Promise<PaginatedUsers> {
@@ -49,8 +43,8 @@ export class AdminService {
   }
 
   async deleteUser(id: string, actor: AuthUser): Promise<UserResponseDTO> {
-    const admin = this.assertAdmin(actor);
-    if (id === admin.id) {
+    this.assertAdmin(actor);
+    if (id === actor.id) {
       throw new BadRequestError('You cannot delete your own account');
     }
     const user = await this.users.findById(id);
@@ -72,7 +66,6 @@ export class AdminService {
     return toUserResponse(await this.users.setStatusAndRevokeTokens(id, input.status));
   }
 
-  /** Admin cấp/thu hồi role ORGANIZER/ADMIN/CUSTOMER cho user khác. */
   async updateRoles(id: string, input: UpdateUserRolesInput, actor: AuthUser): Promise<UserResponseDTO> {
     this.assertAdmin(actor);
     if (id === actor.id) {

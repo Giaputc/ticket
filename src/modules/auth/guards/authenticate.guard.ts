@@ -1,9 +1,9 @@
 import type { RequestHandler } from 'express';
-import { UnauthorizedError } from '../errors/AppError.js';
-import { verifyAccessToken } from '../utils/token.js';
-import { findPrincipalById } from '../../modules/users/user.service.js';
+import { UnauthorizedError } from '../../../common/errors/AppError.js';
+import { verifyAccessToken } from '../../../common/utils/token.js';
+import { findPrincipalById } from '../../users/user.service.js';
 
-/** Xác thực Bearer JWT rồi nạp danh tính + 3 thực thể vai trò mới nhất từ DB. */
+/** Xác thực Bearer JWT rồi nạp Identity + system roles + tổ chức + profile khách từ DB. */
 export const authenticate: RequestHandler = async (req, _res, next) => {
   try {
     const header = req.header('authorization');
@@ -13,8 +13,6 @@ export const authenticate: RequestHandler = async (req, _res, next) => {
 
     const token = header.slice('Bearer '.length).trim();
     const payload = verifyAccessToken(token);
-
-    // Luôn lấy role hiện tại từ users/user_roles thay vì tin payload trong JWT.
     const principal = await findPrincipalById(payload.sub);
     if (!principal) {
       throw new UnauthorizedError('Account no longer exists');

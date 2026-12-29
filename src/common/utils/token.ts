@@ -56,7 +56,7 @@ export function hashToken(token: string): string {
 }
 
 function accessTokenExpiresInSeconds(): number {
-  const token = signAccessToken({ id: 'probe', roles: ['CUSTOMER'] });
+  const token = signAccessToken({ id: 'probe', roles: [] });
   const decoded = jwt.decode(token) as { exp: number; iat: number };
   return decoded.exp - decoded.iat;
 }

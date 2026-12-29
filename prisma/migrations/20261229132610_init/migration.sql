@@ -2,7 +2,10 @@
 CREATE TYPE "UserStatus" AS ENUM ('ACTIVE', 'SUSPENDED');
 
 -- CreateEnum
-CREATE TYPE "RoleCode" AS ENUM ('ADMIN', 'ORGANIZER', 'CUSTOMER');
+CREATE TYPE "RoleCode" AS ENUM ('ADMIN');
+
+-- CreateEnum
+CREATE TYPE "OrgRole" AS ENUM ('OWNER', 'ADMIN', 'MEMBER');
 
 -- CreateEnum
 CREATE TYPE "EventStatus" AS ENUM ('DRAFT', 'PENDING', 'APPROVED', 'REJECTED', 'CANCELLED');
@@ -68,9 +71,43 @@ CREATE TABLE "refresh_tokens" (
 );
 
 -- CreateTable
+CREATE TABLE "organizations" (
+    "id" UUID NOT NULL,
+    "name" TEXT NOT NULL,
+    "tax_code" TEXT,
+    "plan" TEXT NOT NULL DEFAULT 'FREE',
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "organizations_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "org_members" (
+    "organization_id" UUID NOT NULL,
+    "user_id" UUID NOT NULL,
+    "role" "OrgRole" NOT NULL DEFAULT 'MEMBER',
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "org_members_pkey" PRIMARY KEY ("organization_id","user_id")
+);
+
+-- CreateTable
+CREATE TABLE "customers" (
+    "id" UUID NOT NULL,
+    "user_id" UUID NOT NULL,
+    "organization_id" UUID,
+    "phone" TEXT,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "customers_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
 CREATE TABLE "events" (
     "id" UUID NOT NULL,
-    "organizer_id" UUID NOT NULL,
+    "organization_id" UUID NOT NULL,
     "title" TEXT NOT NULL,
     "description" TEXT,
     "location" TEXT NOT NULL,
@@ -130,7 +167,7 @@ CREATE TABLE "discounts" (
 -- CreateTable
 CREATE TABLE "orders" (
     "id" UUID NOT NULL,
-    "user_id" UUID NOT NULL,
+    "customer_id" UUID NOT NULL,
     "status" "OrderStatus" NOT NULL DEFAULT 'PENDING',
     "total_amount" INTEGER NOT NULL,
     "discount_amount" INTEGER NOT NULL DEFAULT 0,
@@ -176,7 +213,7 @@ CREATE TABLE "tickets" (
     "id" UUID NOT NULL,
     "order_id" UUID NOT NULL,
     "ticket_type_id" UUID NOT NULL,
-    "user_id" UUID NOT NULL,
+    "customer_id" UUID NOT NULL,
     "qr_token" TEXT NOT NULL,
     "status" "TicketStatus" NOT NULL DEFAULT 'ISSUED',
     "checked_in_at" TIMESTAMP(3),
@@ -223,7 +260,16 @@ CREATE UNIQUE INDEX "refresh_tokens_token_hash_key" ON "refresh_tokens"("token_h
 CREATE INDEX "refresh_tokens_user_id_idx" ON "refresh_tokens"("user_id");
 
 -- CreateIndex
-CREATE INDEX "events_organizer_id_idx" ON "events"("organizer_id");
+CREATE INDEX "org_members_user_id_idx" ON "org_members"("user_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "customers_user_id_key" ON "customers"("user_id");
+
+-- CreateIndex
+CREATE INDEX "customers_organization_id_idx" ON "customers"("organization_id");
+
+-- CreateIndex
+CREATE INDEX "events_organization_id_idx" ON "events"("organization_id");
 
 -- CreateIndex
 CREATE INDEX "events_status_idx" ON "events"("status");
@@ -238,7 +284,7 @@ CREATE UNIQUE INDEX "discounts_code_key" ON "discounts"("code");
 CREATE INDEX "orders_status_expires_at_idx" ON "orders"("status", "expires_at");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "orders_user_id_endpoint_idempotency_key_key" ON "orders"("user_id", "endpoint", "idempotency_key");
+CREATE UNIQUE INDEX "orders_customer_id_endpoint_idempotency_key_key" ON "orders"("customer_id", "endpoint", "idempotency_key");
 
 -- CreateIndex
 CREATE INDEX "order_items_order_id_idx" ON "order_items"("order_id");
@@ -253,7 +299,7 @@ CREATE INDEX "payments_order_id_idx" ON "payments"("order_id");
 CREATE UNIQUE INDEX "tickets_qr_token_key" ON "tickets"("qr_token");
 
 -- CreateIndex
-CREATE INDEX "tickets_user_id_idx" ON "tickets"("user_id");
+CREATE INDEX "tickets_customer_id_idx" ON "tickets"("customer_id");
 
 -- CreateIndex
 CREATE INDEX "tickets_order_id_idx" ON "tickets"("order_id");
@@ -274,7 +320,19 @@ ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_role_id_fkey" FOREIGN KEY ("
 ALTER TABLE "refresh_tokens" ADD CONSTRAINT "refresh_tokens_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "events" ADD CONSTRAINT "events_organizer_id_fkey" FOREIGN KEY ("organizer_id") REFERENCES "users"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "org_members" ADD CONSTRAINT "org_members_organization_id_fkey" FOREIGN KEY ("organization_id") REFERENCES "organizations"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "org_members" ADD CONSTRAINT "org_members_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "customers" ADD CONSTRAINT "customers_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "customers" ADD CONSTRAINT "customers_organization_id_fkey" FOREIGN KEY ("organization_id") REFERENCES "organizations"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "events" ADD CONSTRAINT "events_organization_id_fkey" FOREIGN KEY ("organization_id") REFERENCES "organizations"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "ticket_types" ADD CONSTRAINT "ticket_types_event_id_fkey" FOREIGN KEY ("event_id") REFERENCES "events"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -286,7 +344,7 @@ ALTER TABLE "inventories" ADD CONSTRAINT "inventories_ticket_type_id_fkey" FOREI
 ALTER TABLE "discounts" ADD CONSTRAINT "discounts_event_id_fkey" FOREIGN KEY ("event_id") REFERENCES "events"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "orders" ADD CONSTRAINT "orders_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "orders" ADD CONSTRAINT "orders_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "customers"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "order_items" ADD CONSTRAINT "order_items_order_id_fkey" FOREIGN KEY ("order_id") REFERENCES "orders"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -304,7 +362,7 @@ ALTER TABLE "tickets" ADD CONSTRAINT "tickets_order_id_fkey" FOREIGN KEY ("order
 ALTER TABLE "tickets" ADD CONSTRAINT "tickets_ticket_type_id_fkey" FOREIGN KEY ("ticket_type_id") REFERENCES "ticket_types"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "tickets" ADD CONSTRAINT "tickets_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "tickets" ADD CONSTRAINT "tickets_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "customers"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "checkin_logs" ADD CONSTRAINT "checkin_logs_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "tickets"("id") ON DELETE CASCADE ON UPDATE CASCADE;
