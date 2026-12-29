@@ -5,11 +5,13 @@ import { prisma } from '../src/config/prisma.js';
 import { hashPassword } from '../src/common/utils/password.js';
 
 interface AuthPayload {
-  user: { id: string; email: string; role: string };
+  user: { id: string; email: string; roles: string[] };
   accessToken: string;
   refreshToken: string;
   expiresIn: number;
 }
+
+const roleIds = {} as Record<'ADMIN' | 'ORGANIZER' | 'CUSTOMER', string>;
 
 async function registerUser(email: string, name = 'Test User') {
   const res = await request(app)
@@ -19,22 +21,52 @@ async function registerUser(email: string, name = 'Test User') {
   return res.body.data as AuthPayload;
 }
 
-async function createAdmin() {
-  const passwordHash = await hashPassword('Admin@12345');
+async function createUserWithRole(email: string, code: 'ADMIN' | 'ORGANIZER' | 'CUSTOMER', password = 'Password@123') {
+  const passwordHash = await hashPassword(password);
   const user = await prisma.user.create({
-    data: { email: 'admin@test.local', name: 'Admin', role: 'ADMIN', passwordHash },
+    data: {
+      email,
+      name: code,
+      passwordHash,
+      userRoles: { create: [{ roleId: roleIds[code] }] },
+    },
   });
-  return user;
+  const login = await request(app).post('/api/v1/auth/login').send({ email, password });
+  expect(login.status).toBe(200);
+  return { user, auth: login.body.data as AuthPayload };
 }
+
+const eventInput = {
+  title: 'Tech Conference 2026',
+  description: 'Hội nghị công nghệ',
+  location: 'TP. Hồ Chí Minh',
+  startAt: '2027-06-01T09:00:00Z',
+  endAt: '2027-06-01T17:00:00Z',
+};
 
 beforeAll(async () => {
   await prisma.$connect();
 });
 
 beforeEach(async () => {
+  await prisma.outboxEvent.deleteMany();
+  await prisma.checkinLog.deleteMany();
+  await prisma.ticket.deleteMany();
+  await prisma.payment.deleteMany();
+  await prisma.orderItem.deleteMany();
+  await prisma.order.deleteMany();
+  await prisma.discount.deleteMany();
+  await prisma.inventory.deleteMany();
+  await prisma.ticketType.deleteMany();
+  await prisma.event.deleteMany();
   await prisma.refreshToken.deleteMany();
-  await prisma.task.deleteMany();
+  await prisma.userRole.deleteMany();
   await prisma.user.deleteMany();
+
+  for (const code of ['ADMIN', 'ORGANIZER', 'CUSTOMER'] as const) {
+    const role = await prisma.role.upsert({ where: { code }, update: {}, create: { code } });
+    roleIds[code] = role.id;
+  }
 });
 
 describe('Health & errors', () => {
@@ -70,10 +102,10 @@ describe('Health & errors', () => {
 });
 
 describe('Auth', () => {
-  it('registers, logs in and never leaks passwordHash', async () => {
+  it('registers with CUSTOMER role, logs in and never leaks passwordHash', async () => {
     const registered = await registerUser('alice@test.local', 'Alice');
     expect(registered.user.email).toBe('alice@test.local');
-    expect(registered.user.role).toBe('USER');
+    expect(registered.user.roles).toEqual(['CUSTOMER']);
     expect(registered.user).not.toHaveProperty('passwordHash');
     expect(registered.accessToken).toBeTruthy();
     expect(registered.refreshToken).toBeTruthy();
@@ -115,6 +147,16 @@ describe('Auth', () => {
     expect(me.body.data).not.toHaveProperty('passwordHash');
   });
 
+  it('blocks suspended users even with a valid token', async () => {
+    const alice = await registerUser('alice@test.local');
+    await prisma.user.update({ where: { id: alice.user.id }, data: { status: 'SUSPENDED' } });
+
+    const me = await request(app)
+      .get('/api/v1/auth/me')
+      .set('Authorization', `Bearer ${alice.accessToken}`);
+    expect(me.status).toBe(401);
+  });
+
   it('rotates refresh tokens and invalidates the old one', async () => {
     const alice = await registerUser('alice@test.local');
     const refreshed = await request(app)
@@ -150,7 +192,7 @@ describe('Auth', () => {
 });
 
 describe('Users & RBAC', () => {
-  it('forbids USER from listing users and escalated role updates', async () => {
+  it('forbids CUSTOMER from admin routes and other profiles, allows self update', async () => {
     const alice = await registerUser('alice@test.local');
     const bob = await registerUser('bob@test.local');
 
@@ -164,12 +206,6 @@ describe('Users & RBAC', () => {
       .set('Authorization', `Bearer ${alice.accessToken}`);
     expect(otherProfile.status).toBe(403);
 
-    const escalate = await request(app)
-      .patch(`/api/v1/users/${alice.user.id}`)
-      .set('Authorization', `Bearer ${alice.accessToken}`)
-      .send({ role: 'ADMIN' });
-    expect(escalate.status).toBe(403);
-
     const selfUpdate = await request(app)
       .patch(`/api/v1/users/${alice.user.id}`)
       .set('Authorization', `Bearer ${alice.accessToken}`)
@@ -179,94 +215,146 @@ describe('Users & RBAC', () => {
     expect(selfUpdate.body.data).not.toHaveProperty('passwordHash');
   });
 
-  it('allows ADMIN to list, promote and delete users', async () => {
-    const admin = await createAdmin();
+  it('allows ADMIN to list and delete users but not themselves', async () => {
+    const { user: admin, auth: adminAuth } = await createUserWithRole('admin@test.local', 'ADMIN');
     const bob = await registerUser('bob@test.local');
-    const adminLogin = await request(app)
-      .post('/api/v1/auth/login')
-      .send({ email: admin.email, password: 'Admin@12345' });
-    const token = adminLogin.body.data.accessToken as string;
 
-    const list = await request(app).get('/api/v1/users').set('Authorization', `Bearer ${token}`);
+    const list = await request(app)
+      .get('/api/v1/users')
+      .set('Authorization', `Bearer ${adminAuth.accessToken}`);
     expect(list.status).toBe(200);
     expect(list.body.data.total).toBe(2);
 
-    const promote = await request(app)
-      .patch(`/api/v1/users/${bob.user.id}`)
-      .set('Authorization', `Bearer ${token}`)
-      .send({ role: 'ADMIN' });
-    expect(promote.status).toBe(200);
-    expect(promote.body.data.role).toBe('ADMIN');
-
     const selfDelete = await request(app)
       .delete(`/api/v1/users/${admin.id}`)
-      .set('Authorization', `Bearer ${token}`);
+      .set('Authorization', `Bearer ${adminAuth.accessToken}`);
     expect(selfDelete.status).toBe(400);
 
     const remove = await request(app)
       .delete(`/api/v1/users/${bob.user.id}`)
-      .set('Authorization', `Bearer ${token}`);
+      .set('Authorization', `Bearer ${adminAuth.accessToken}`);
     expect(remove.status).toBe(200);
   });
 });
 
-describe('Tasks (Prisma + raw SQL)', () => {
-  it('performs CRUD, ownership checks and admin override', async () => {
-    const alice = await registerUser('alice@test.local');
-    const bob = await registerUser('bob@test.local');
-    const admin = await createAdmin();
-    const adminLogin = await request(app)
-      .post('/api/v1/auth/login')
-      .send({ email: admin.email, password: 'Admin@12345' });
-    const adminToken = adminLogin.body.data.accessToken as string;
+describe('Events & Ticket Types (nghiệp vụ đầu tiên)', () => {
+  it('organizer creates PENDING event, admin approves, public search uses raw SQL', async () => {
+    const { auth: organizer } = await createUserWithRole('organizer@test.local', 'ORGANIZER');
+    const { auth: customer } = await createUserWithRole('customer@test.local', 'CUSTOMER');
+    const { auth: admin } = await createUserWithRole('admin@test.local', 'ADMIN');
+
+    const customerCreate = await request(app)
+      .post('/api/v1/events')
+      .set('Authorization', `Bearer ${customer.accessToken}`)
+      .send(eventInput);
+    expect(customerCreate.status).toBe(403);
 
     const created = await request(app)
-      .post('/api/v1/tasks')
-      .set('Authorization', `Bearer ${alice.accessToken}`)
-      .send({ title: 'Write tests', description: 'Integration suite', status: 'IN_PROGRESS' });
+      .post('/api/v1/events')
+      .set('Authorization', `Bearer ${organizer.accessToken}`)
+      .send(eventInput);
     expect(created.status).toBe(201);
-    const taskId = created.body.data.id as string;
-    expect(created.body.data.ownerId).toBe(alice.user.id);
+    expect(created.body.data.status).toBe('PENDING');
+    expect(created.body.data.organizerId).toBe(organizer.user.id);
+    const eventId = created.body.data.id as string;
 
-    const bobAccess = await request(app)
-      .get(`/api/v1/tasks/${taskId}`)
-      .set('Authorization', `Bearer ${bob.accessToken}`);
-    expect(bobAccess.status).toBe(403);
+    // Chưa duyệt: công chúng không thấy, organizer/admin thấy.
+    const publicBefore = await request(app).get('/api/v1/events');
+    expect(publicBefore.body.data.total).toBe(0);
+    const ownerBefore = await request(app)
+      .get(`/api/v1/events/${eventId}`)
+      .set('Authorization', `Bearer ${organizer.accessToken}`);
+    expect(ownerBefore.status).toBe(200);
 
-    const adminAccess = await request(app)
-      .get(`/api/v1/tasks/${taskId}`)
-      .set('Authorization', `Bearer ${adminToken}`);
-    expect(adminAccess.status).toBe(200);
+    const mine = await request(app)
+      .get('/api/v1/events/mine')
+      .set('Authorization', `Bearer ${organizer.accessToken}`);
+    expect(mine.status).toBe(200);
+    expect(mine.body.data).toHaveLength(1);
 
-    const updated = await request(app)
-      .patch(`/api/v1/tasks/${taskId}`)
-      .set('Authorization', `Bearer ${alice.accessToken}`)
-      .send({ status: 'DONE' });
-    expect(updated.status).toBe(200);
-    expect(updated.body.data.status).toBe('DONE');
+    const customerReview = await request(app)
+      .patch(`/api/v1/admin/events/${eventId}/review`)
+      .set('Authorization', `Bearer ${customer.accessToken}`)
+      .send({ status: 'APPROVED' });
+    expect(customerReview.status).toBe(403);
 
-    // SQL thuần: tìm kiếm ILIKE
-    const search = await request(app)
-      .get('/api/v1/tasks?q=integration')
-      .set('Authorization', `Bearer ${alice.accessToken}`);
+    const approved = await request(app)
+      .patch(`/api/v1/admin/events/${eventId}/review`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({ status: 'APPROVED' });
+    expect(approved.status).toBe(200);
+    expect(approved.body.data.status).toBe('APPROVED');
+
+    const secondReview = await request(app)
+      .patch(`/api/v1/admin/events/${eventId}/review`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({ status: 'REJECTED' });
+    expect(secondReview.status).toBe(409);
+
+    // ILIKE SQL thuần theo title/location
+    const search = await request(app).get('/api/v1/events?q=conference');
     expect(search.status).toBe(200);
     expect(search.body.data.total).toBe(1);
+    const miss = await request(app).get('/api/v1/events?q=khong-ton-tai');
+    expect(miss.body.data.total).toBe(0);
 
-    // SQL thuần: GROUP BY status
-    const stats = await request(app)
-      .get('/api/v1/tasks/stats')
-      .set('Authorization', `Bearer ${alice.accessToken}`);
-    expect(stats.status).toBe(200);
-    expect(stats.body.data).toEqual([{ status: 'DONE', count: 1 }]);
+    const publicDetail = await request(app).get(`/api/v1/events/${eventId}`);
+    expect(publicDetail.status).toBe(200);
+    expect(publicDetail.body.data.status).toBe('APPROVED');
+  });
 
-    const deleted = await request(app)
-      .delete(`/api/v1/tasks/${taskId}`)
-      .set('Authorization', `Bearer ${alice.accessToken}`);
-    expect(deleted.status).toBe(200);
+  it('creates ticket type + inventory atomically and enforces ownership & DB invariant', async () => {
+    const { auth: organizer } = await createUserWithRole('organizer@test.local', 'ORGANIZER');
+    const { auth: otherOrganizer } = await createUserWithRole('other@test.local', 'ORGANIZER');
+    const { auth: admin } = await createUserWithRole('admin@test.local', 'ADMIN');
 
-    const missing = await request(app)
-      .get(`/api/v1/tasks/${taskId}`)
-      .set('Authorization', `Bearer ${alice.accessToken}`);
-    expect(missing.status).toBe(404);
+    const created = await request(app)
+      .post('/api/v1/events')
+      .set('Authorization', `Bearer ${organizer.accessToken}`)
+      .send(eventInput);
+    const eventId = created.body.data.id as string;
+
+    // Chưa APPROVED thì chưa được tạo loại vé
+    const early = await request(app)
+      .post(`/api/v1/events/${eventId}/ticket-types`)
+      .set('Authorization', `Bearer ${organizer.accessToken}`)
+      .send({ name: 'VIP', price: 499000, totalQuantity: 50, limitPerUser: 4 });
+    expect(early.status).toBe(409);
+
+    await request(app)
+      .patch(`/api/v1/admin/events/${eventId}/review`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({ status: 'APPROVED' });
+
+    const otherOwner = await request(app)
+      .post(`/api/v1/events/${eventId}/ticket-types`)
+      .set('Authorization', `Bearer ${otherOrganizer.accessToken}`)
+      .send({ name: 'VIP', price: 499000, totalQuantity: 50, limitPerUser: 4 });
+    expect(otherOwner.status).toBe(403);
+
+    const badLimit = await request(app)
+      .post(`/api/v1/events/${eventId}/ticket-types`)
+      .set('Authorization', `Bearer ${organizer.accessToken}`)
+      .send({ name: 'VIP', price: 499000, totalQuantity: 2, limitPerUser: 5 });
+    expect(badLimit.status).toBe(400);
+
+    const tt = await request(app)
+      .post(`/api/v1/events/${eventId}/ticket-types`)
+      .set('Authorization', `Bearer ${organizer.accessToken}`)
+      .send({ name: 'VIP', price: 499000, totalQuantity: 50, limitPerUser: 4 });
+    expect(tt.status).toBe(201);
+    expect(tt.body.data.inventory).toEqual({ total: 50, available: 50, reserved: 0, sold: 0 });
+
+    const detail = await request(app).get(`/api/v1/events/${eventId}`);
+    expect(detail.body.data.ticketTypes).toHaveLength(1);
+    expect(detail.body.data.ticketTypes[0].inventory.available).toBe(50);
+
+    // CHECK constraint của DB chặn phá vỡ bất biến tồn kho
+    await expect(
+      prisma.inventory.update({
+        where: { ticketTypeId: tt.body.data.id },
+        data: { available: 10 },
+      }),
+    ).rejects.toThrow();
   });
 });

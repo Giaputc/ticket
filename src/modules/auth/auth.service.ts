@@ -1,4 +1,4 @@
-import type { User } from '@prisma/client';
+import type { UserWithRoles } from '../users/user.repository.js';
 import type { LoginInput, RegisterInput, RefreshInput } from './auth.dto.js';
 import { toUserResponse, type UserResponseDTO } from '../users/user.dto.js';
 import { ConflictError, NotFoundError, UnauthorizedError } from '../../common/errors/AppError.js';
@@ -34,7 +34,8 @@ export class AuthService {
       email: input.email,
       name: input.name,
       passwordHash,
-      role: 'USER', // Đăng ký công khai luôn tạo USER, tránh leo thang đặc quyền.
+      // Đăng ký công khai luôn gán CUSTOMER, tránh leo thang đặc quyền.
+      userRoles: { create: [{ role: { connect: { code: 'CUSTOMER' } } }] },
     });
 
     return this.issueTokens(user);
@@ -62,8 +63,11 @@ export class AuthService {
     if (!user) {
       throw new NotFoundError('Account no longer exists');
     }
+    if (user.status !== 'ACTIVE') {
+      throw new UnauthorizedError('Account is suspended');
+    }
 
-    const tokens = issueTokenPair(user);
+    const tokens = issueTokenPair({ id: user.id, roles: user.userRoles.map((ur) => ur.role.code) });
     await this.refreshTokens.rotate(record, {
       tokenHash: hashToken(tokens.refreshToken),
       userId: user.id,
@@ -94,8 +98,8 @@ export class AuthService {
     return toUserResponse(user);
   }
 
-  private async issueTokens(user: User): Promise<AuthResult> {
-    const tokens = issueTokenPair(user);
+  private async issueTokens(user: UserWithRoles): Promise<AuthResult> {
+    const tokens = issueTokenPair({ id: user.id, roles: user.userRoles.map((ur) => ur.role.code) });
     await this.refreshTokens.create({
       tokenHash: hashToken(tokens.refreshToken),
       userId: user.id,

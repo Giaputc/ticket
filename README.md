@@ -1,12 +1,14 @@
-# Layered REST API — TypeScript + Node.js
+# Event Ticket Booking System — TypeScript + Node.js REST API
 
-REST API xây theo **Layered Architecture** với Prisma + SQL thuần, Zod, Custom Error / Error Middleware, DTO & Response Mapper, JWT Access/Refresh + RBAC, Docker Compose và Makefile.
+REST API đặt vé sự kiện xây theo **Module-based + Layered Architecture** (`routes → controller → service → repository`) với Prisma + SQL thuần, Zod, Custom Error / Error Middleware, DTO & Response Mapper, JWT Access/Refresh + RBAC (`ADMIN` / `ORGANIZER` / `CUSTOMER`), Docker Compose và Makefile.
+
+> Đang triển khai theo đặc tả `week1-2.drawio`: **DB + Auth/Users + nghiệp vụ đầu tiên `Events & Ticket Types`** đã xong; các nghiệp vụ `Orders → Payments → Tickets/Check-in` sẽ nối tiếp trên nền schema này.
 
 ## Yêu cầu
 
 - Node.js >= 20, npm
-- Docker + Docker Compose (để chạy PostgreSQL/API trong container)
-- Make (tuỳ chọn, để dùng shortcut)
+- Docker + Docker Compose (PostgreSQL/API)
+- Make (tuỳ chọn)
 
 ## Bắt đầu nhanh
 
@@ -14,21 +16,27 @@ REST API xây theo **Layered Architecture** với Prisma + SQL thuần, Zod, Cus
 cp .env.example .env
 make install          # npm install + prisma generate
 make up               # docker compose up -d --build (api + postgres)
-make seed             # seed admin@example.com / Admin@12345, user@example.com / User@12345
+make seed             # seed roles + 3 tài khoản + 1 sự kiện mẫu
 ```
 
-API: `http://localhost:3000` · Healthcheck: `GET /health` · Swagger chưa tích hợp, xem bảng endpoint bên dưới.
+API: `http://localhost:3000` · Healthcheck: `GET /health` · Xem thêm `api-requests.http`.
 
-Chạy local không dùng Docker cho API (PostgreSQL vẫn chạy qua `make up`):
+Tài khoản seed:
+
+| Email | Mật khẩu | Role |
+|---|---|---|
+| `admin@example.com` | `Admin@12345` | `ADMIN` |
+| `organizer@example.com` | `User@12345` | `ORGANIZER` |
+| `user@example.com` | `User@12345` | `CUSTOMER` |
+
+Chạy local không dùng Docker cho API (PostgreSQL vẫn qua `make up`):
 
 ```bash
 make migrate          # tạo & áp dụng migration
 make dev              # tsx watch
 ```
 
-## Tổ chức code (Module-based + Layered Architecture)
-
-Mỗi feature nằm trong `src/modules/<feature>/`, bên trong vẫn phân lớp rõ ràng `routes → controller → service → repository`; phần dùng chung nằm ở `src/common/` và `src/config/`.
+## Tổ chức code
 
 ```
 src/
@@ -39,38 +47,26 @@ src/
 │   ├── types/                  # Express augmentation, auth types
 │   └── utils/                  # password, token, response, request
 ├── modules/
-│   ├── auth/                   # auth.{dto,service,controller,routes}.ts
-│   │   ├── refresh-token.repository.ts
-│   │   ├── middlewares/        # authenticate, authorize
-│   │   └── index.ts            # barrel export
+│   ├── auth/                   # auth.{dto,service,controller,routes}.ts + refresh-token.repository.ts
+│   │   └── middlewares/        # authenticate, authorize
 │   ├── users/                  # user.{dto,repository,service,controller,routes}.ts + index.ts
-│   └── tasks/                  # task.{dto,repository,service,controller,routes}.ts + index.ts
+│   └── events/                 # event.{dto,repository,service,controller,routes}.ts + index.ts
 ├── routes.ts                   # mount các module router + /health
 ├── app.ts                      # tạo Express app (dễ test)
 └── server.ts                   # bootstrap + graceful shutdown
-```
-
-```
-Request
-  └─ routes.ts → modules/<feature>/*.routes.ts   validate + authenticate + authorize
-       └─ *.controller.ts   đọc req.validated / req.user, gọi service, map response
-            └─ *.service.ts   business logic, kiểm tra ownership, transaction
-                 └─ *.repository.ts   Prisma CRUD + $queryRaw / $executeRaw (SQL thuần)
-                      └─ PostgreSQL
+prisma/
+├── schema.prisma               # 14 bảng theo ERD + outbox_events
+├── migrations/*_init/          # kèm CHECK constraints & partial unique index
+└── seed.ts
 ```
 
 | Thành phần | Vị trí | Vai trò |
 |---|---|---|
 | Custom Error | `src/common/errors/AppError.ts` | `AppError` + `BadRequestError`, `ValidationError`, `UnauthorizedError`, `ForbiddenError`, `NotFoundError`, `ConflictError` |
-| Error Middleware | `src/common/middlewares/error.ts` | Xử lý tập trung `AppError`, `ZodError` → 400 kèm `details`, lỗi JWT → 401, Prisma `P2002` → 409 / `P2025` → 404, còn lại → 500 |
-| Async Handler | `src/common/middlewares/asyncHandler.ts` | Chuyển lỗi async sang error middleware |
-| Zod Validation | `src/common/middlewares/validate.ts`, `src/modules/*/*.dto.ts` | Parse `body/query/params`, ghi vào `req.validated` |
-| DTO / Mapper | `src/modules/*/*.dto.ts` | Schema Zod + `toUserResponse`, `toTaskResponse` — loại bỏ `passwordHash` |
-| Auth / AuthZ | `src/modules/auth/middlewares/` | JWT Bearer + load user từ DB (role mới nhất), RBAC `USER`/`ADMIN` |
-
-**Prisma + SQL thuần**: CRUD thông thường dùng Prisma type-safe (`src/modules/*/*.repository.ts`); `TaskRepository.searchWithRawSql()` (ILIKE + phân trang) và `TaskRepository.findStatsWithRawSql()` (GROUP BY) dùng `prisma.$queryRaw` với `Prisma.sql` để tham số hoá, tránh SQL injection.
-
-Các file chuẩn khác: `.dockerignore`, `.editorconfig`, `eslint.config.mjs`, `vitest.config.mts`, `.github/workflows/ci.yml`.
+| Error Middleware | `src/common/middlewares/error.ts` | Xử lý `AppError`, `ZodError` → 400 kèm `details`, lỗi JWT → 401, Prisma `P2002` → 409 / `P2025` → 404, còn lại → 500 |
+| Zod Validation | `src/common/middlewares/validate.ts`, `src/modules/*/*.dto.ts` | Parse `body/query/params` → `req.validated` |
+| DTO / Mapper | `src/modules/*/*.dto.ts` | Schema Zod + `toUserResponse`, `toEventResponse`, `toTicketTypeResponse` — không lộ `passwordHash` |
+| Auth / AuthZ | `src/modules/auth/middlewares/` | JWT Bearer + load user & `user_roles` mới nhất từ DB, RBAC `ADMIN`/`ORGANIZER`/`CUSTOMER` |
 
 **Response format**:
 
@@ -79,59 +75,65 @@ Các file chuẩn khác: `.dockerignore`, `.editorconfig`, `eslint.config.mjs`, 
 { "success": false, "error": { "code": "VALIDATION_ERROR", "message": "Validation failed", "details": [] } }
 ```
 
+## Database (PostgreSQL)
+
+14 bảng: `users`, `roles`, `user_roles`, `refresh_tokens`, `events`, `ticket_types`, `inventories`, `discounts`, `orders`, `order_items`, `payments`, `tickets`, `checkin_logs`, `outbox_events`.
+
+Bất biến được đảm bảo ở **cả service và DB** (trong `migration.sql`):
+
+- `inventories.total = available + reserved + sold`, tất cả `>= 0`; reserve bằng `UPDATE ... WHERE available >= qty`.
+- `orders` unique `(user_id, endpoint, idempotency_key)` + `request_hash`, hết hạn sau 10 phút.
+- `payments.provider_ref` unique, `tickets.qr_token` unique random.
+- Partial unique index `checkin_logs(ticket_id) WHERE result = 'SUCCESS'` (mỗi vé check-in thành công 1 lần).
+- Tiền lưu dưới dạng **số nguyên đơn vị nhỏ nhất** (int).
+
+**Prisma + SQL thuần**: CRUD dùng Prisma type-safe; `EventRepository.searchApproved()` dùng `prisma.$queryRaw` với `Prisma.sql` (ILIKE + `COUNT(*) OVER()` + phân trang, escape ký tự đặc biệt) để tham số hoá, tránh SQL injection.
+
 ## Auth & phân quyền
 
-- `argon2id` hash mật khẩu; đăng ký luôn tạo role `USER`.
-- Access token JWT (15m) gửi qua `Authorization: Bearer <token>`; `authenticate` verify chữ ký rồi load user từ DB để lấy role hiện tại.
-- Refresh token JWT (7d, có `jti`) được lưu dưới dạng **SHA-256 hash** trong bảng `refresh_tokens`; khi refresh sẽ **rotate** (thu hồi cũ + cấp mới trong transaction), logout thu hồi token.
-- RBAC: `USER` chỉ thao tác dữ liệu của mình; `ADMIN` xem/quản lý toàn bộ. `authorize('ADMIN')` ở route + kiểm tra ownership ở service.
+- `argon2id` hash mật khẩu; đăng ký luôn gán role `CUSTOMER` qua `user_roles`.
+- Access token JWT (15m) gửi qua `Authorization: Bearer <token>`; `authenticate` verify chữ ký rồi load user + `user_roles` từ DB (role mới nhất, chặn `SUSPENDED`).
+- Refresh token JWT (7d, có `jti`) lưu **SHA-256 hash** trong `refresh_tokens`; khi refresh **rotate** trong transaction, logout thu hồi token.
+- RBAC: `ADMIN` (duyệt sự kiện, quản lý user), `ORGANIZER` (tạo/quản lý sự kiện & loại vé của mình), `CUSTOMER` (mua vé ở các phase sau).
 
 ## Endpoints
 
 | Method | Path | Quyền | Mô tả |
 |---|---|---|---|
 | GET | `/health` | public | Healthcheck |
-| POST | `/api/v1/auth/register` | public | Đăng ký (`email`, `name`, `password`) |
+| POST | `/api/v1/auth/register` | public | Đăng ký (`CUSTOMER`) |
 | POST | `/api/v1/auth/login` | public | Đăng nhập → `accessToken`, `refreshToken` |
-| POST | `/api/v1/auth/refresh` | public | Đổi refresh token (rotate) |
-| POST | `/api/v1/auth/logout` | Bearer | Thu hồi refresh token (`{ refreshToken }`) |
-| GET | `/api/v1/auth/me` | Bearer | Thông tin tài khoản hiện tại |
+| POST | `/api/v1/auth/refresh` | public | Rotate refresh token |
+| POST | `/api/v1/auth/logout` | Bearer | Thu hồi refresh token |
+| GET | `/api/v1/auth/me` | Bearer | Thông tin tài khoản + `roles` |
 | GET | `/api/v1/users` | ADMIN | Danh sách user (`?page=&limit=`) |
 | GET | `/api/v1/users/:id` | ADMIN hoặc chính mình | Chi tiết user |
-| PATCH | `/api/v1/users/:id` | ADMIN hoặc chính mình | Cập nhật (`name`, `email`, `password`; `role` chỉ ADMIN) |
+| PATCH | `/api/v1/users/:id` | ADMIN hoặc chính mình | Cập nhật `name`, `email`, `password` |
 | DELETE | `/api/v1/users/:id` | ADMIN | Xoá user (không self-delete) |
-| GET | `/api/v1/tasks` | Bearer | Danh sách task (`?page=&limit=&status=&q=`; `q` dùng SQL thuần) |
-| GET | `/api/v1/tasks/stats` | Bearer | Thống kê theo status (SQL thuần `GROUP BY`) |
-| POST | `/api/v1/tasks` | Bearer | Tạo task (`title`, `description?`, `status?`) |
-| GET | `/api/v1/tasks/:id` | owner hoặc ADMIN | Chi tiết task |
-| PATCH | `/api/v1/tasks/:id` | owner hoặc ADMIN | Cập nhật task |
-| DELETE | `/api/v1/tasks/:id` | owner hoặc ADMIN | Xoá task |
+| GET | `/api/v1/events` | public | Sự kiện `APPROVED` (`?q=&page=&limit=`, SQL thuần ILIKE) |
+| GET | `/api/v1/events/mine` | ORGANIZER | Sự kiện của mình (mọi trạng thái) |
+| GET | `/api/v1/events/:id` | public / owner / ADMIN | Chi tiết sự kiện + loại vé + tồn kho |
+| POST | `/api/v1/events` | ORGANIZER | Tạo sự kiện (`PENDING` chờ duyệt) |
+| PATCH | `/api/v1/events/:id` | owner / ADMIN | Sửa sự kiện khi `PENDING`/`DRAFT` |
+| PATCH | `/api/v1/admin/events/:id/review` | ADMIN | Duyệt `PENDING → APPROVED/REJECTED` (conditional update) |
+| POST | `/api/v1/events/:id/ticket-types` | owner / ADMIN | Tạo loại vé + `inventories` trong 1 transaction (chỉ khi `APPROVED`) |
 
 ### Ví dụ curl
 
 ```bash
-# Đăng ký & đăng nhập
-curl -s -X POST http://localhost:3000/api/v1/auth/register \
-  -H 'Content-Type: application/json' \
-  -d '{"email":"alice@example.com","name":"Alice","password":"Password@123"}'
-
 curl -s -X POST http://localhost:3000/api/v1/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"email":"admin@example.com","password":"Admin@12345"}'
+  -d '{"email":"organizer@example.com","password":"User@12345"}'
 
-# Gọi endpoint cần xác thực
-TOKEN="<accessToken từ login>"
-curl -s -X POST http://localhost:3000/api/v1/tasks \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"title":"Write docs","description":"README","status":"TODO"}'
+ORGANIZER_TOKEN="<accessToken từ login>"
+curl -s -X POST http://localhost:3000/api/v1/events \
+  -H "Authorization: Bearer $ORGANIZER_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"title":"Tech Conference 2027","location":"TP. Hồ Chí Minh","startAt":"2027-06-01T09:00:00Z","endAt":"2027-06-01T17:00:00Z"}'
 
-curl -s "http://localhost:3000/api/v1/tasks?q=docs&page=1&limit=10" \
-  -H "Authorization: Bearer $TOKEN"
+curl -s "http://localhost:3000/api/v1/events?q=conference"
 ```
 
 ## Makefile
-
-Chạy `make help` để xem tất cả. Các lệnh chính:
 
 | Lệnh | Mô tả |
 |---|---|
@@ -142,7 +144,6 @@ Chạy `make help` để xem tất cả. Các lệnh chính:
 | `make test` | Integration test (Vitest + Supertest, cần PostgreSQL) |
 | `make up` / `make down` / `make logs` | Docker Compose stack |
 | `make migrate` / `make migrate-deploy` / `make seed` | Migration & seed |
-| `make studio` | Prisma Studio |
 
 ## Test
 
@@ -153,10 +154,10 @@ DATABASE_URL="postgresql://postgres:postgres@localhost:5432/rest_api_test?schema
 TEST_DATABASE_URL="postgresql://postgres:postgres@localhost:5432/rest_api_test?schema=public" make test
 ```
 
-Bộ test (`tests/api.test.ts`) kiểm tra: validation & error format, register/login/refresh rotation/logout, RBAC, không lộ `passwordHash`, ownership của task, và truy vấn SQL thuần (`ILIKE`, `GROUP BY`).
+Bộ test (`tests/api.test.ts`, 14 ca) kiểm tra: health/validation/error format, register với `CUSTOMER`, login/refresh rotation/logout, chặn `SUSPENDED`, RBAC, không lộ `passwordHash`, luồng Organizer tạo → Admin duyệt → public tìm kiếm ILIKE, tạo loại vé + inventory atomic, ownership, và CHECK constraint của DB.
 
 ## Docker
 
-`Dockerfile` gồm 4 stage: `deps` → `build` → `prod-deps` → `runner` (chạy bằng user không phải root, có HEALTHCHECK). `docker-entrypoint.sh` chạy `prisma migrate deploy` trước khi khởi động server. `docker-compose.yml` gồm `postgres:16-alpine` (volume `pgdata`, healthcheck `pg_isready`) và `api` (đợi postgres healthy).
+`Dockerfile` gồm 4 stage: `deps` → `build` → `prod-deps` → `runner` (user không phải root, có HEALTHCHECK). `docker-entrypoint.sh` chạy `prisma migrate deploy` trước khi khởi động server. `docker-compose.yml` gồm `postgres:16-alpine` (volume `pgdata`, healthcheck `pg_isready`) và `api` (đợi postgres healthy).
 
-> Lưu ý: đổi `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` trong `.env` khi deploy; `.env` đã được thêm vào `.gitignore`.
+> Đổi `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` trong `.env` khi deploy; `.env` nằm trong `.gitignore`.

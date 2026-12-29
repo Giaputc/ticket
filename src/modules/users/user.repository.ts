@@ -1,29 +1,37 @@
-import type { Prisma, User } from '@prisma/client';
+import type { Prisma, RoleCode, User } from '@prisma/client';
 import { prisma } from '../../config/prisma.js';
 
+export type UserWithRoles = User & {
+  userRoles: Array<{ role: { code: RoleCode } }>;
+};
+
+const userInclude = {
+  userRoles: { include: { role: true } },
+} satisfies Prisma.UserInclude;
+
 export class UserRepository {
-  findById(id: string): Promise<User | null> {
-    return prisma.user.findUnique({ where: { id } });
+  findById(id: string): Promise<UserWithRoles | null> {
+    return prisma.user.findUnique({ where: { id }, include: userInclude });
   }
 
-  findByEmail(email: string): Promise<User | null> {
-    return prisma.user.findUnique({ where: { email } });
+  findByEmail(email: string): Promise<UserWithRoles | null> {
+    return prisma.user.findUnique({ where: { email }, include: userInclude });
   }
 
-  create(data: Prisma.UserCreateInput): Promise<User> {
-    return prisma.user.create({ data });
+  create(data: Prisma.UserCreateInput): Promise<UserWithRoles> {
+    return prisma.user.create({ data, include: userInclude });
   }
 
-  update(id: string, data: Prisma.UserUpdateInput): Promise<User> {
-    return prisma.user.update({ where: { id }, data });
+  update(id: string, data: Prisma.UserUpdateInput): Promise<UserWithRoles> {
+    return prisma.user.update({ where: { id }, data, include: userInclude });
   }
 
-  delete(id: string): Promise<User> {
-    return prisma.user.delete({ where: { id } });
+  delete(id: string): Promise<UserWithRoles> {
+    return prisma.user.delete({ where: { id }, include: userInclude });
   }
 
-  findMany(skip: number, take: number): Promise<User[]> {
-    return prisma.user.findMany({ orderBy: { createdAt: 'desc' }, skip, take });
+  findMany(skip: number, take: number): Promise<UserWithRoles[]> {
+    return prisma.user.findMany({ orderBy: { createdAt: 'desc' }, skip, take, include: userInclude });
   }
 
   count(): Promise<number> {

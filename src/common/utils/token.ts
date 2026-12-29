@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import jwt, { type SignOptions } from 'jsonwebtoken';
-import type { Role } from '@prisma/client';
+import type { RoleCode } from '@prisma/client';
 import { env } from '../../config/env.js';
 import type { AccessTokenPayload, RefreshTokenPayload } from '../types/auth.js';
 
@@ -12,8 +12,8 @@ interface IssuedTokens {
   expiresIn: number;
 }
 
-function signAccessToken(user: { id: string; role: Role }): string {
-  const payload: AccessTokenPayload = { sub: user.id, role: user.role };
+function signAccessToken(user: { id: string; roles: RoleCode[] }): string {
+  const payload: AccessTokenPayload = { sub: user.id, roles: user.roles };
   return jwt.sign(payload, env.JWT_ACCESS_SECRET, {
     expiresIn: env.JWT_ACCESS_EXPIRES_IN as SignOptions['expiresIn'],
     issuer: 'layered-rest-api',
@@ -33,10 +33,14 @@ function signRefreshToken(userId: string): { token: string; jti: string; expires
 
 export function verifyAccessToken(token: string): AccessTokenPayload {
   const decoded = jwt.verify(token, env.JWT_ACCESS_SECRET, { issuer: 'layered-rest-api' });
-  if (typeof decoded === 'string' || typeof decoded.sub !== 'string' || typeof decoded.role !== 'string') {
+  if (
+    typeof decoded === 'string' ||
+    typeof decoded.sub !== 'string' ||
+    !Array.isArray(decoded.roles)
+  ) {
     throw new jwt.JsonWebTokenError('Invalid access token payload');
   }
-  return { sub: decoded.sub, role: decoded.role as Role };
+  return { sub: decoded.sub, roles: decoded.roles as RoleCode[] };
 }
 
 export function verifyRefreshToken(token: string): RefreshTokenPayload {
@@ -52,12 +56,12 @@ export function hashToken(token: string): string {
 }
 
 function accessTokenExpiresInSeconds(): number {
-  const token = signAccessToken({ id: 'probe', role: 'USER' });
+  const token = signAccessToken({ id: 'probe', roles: ['CUSTOMER'] });
   const decoded = jwt.decode(token) as { exp: number; iat: number };
   return decoded.exp - decoded.iat;
 }
 
-export function issueTokenPair(user: { id: string; role: Role }): IssuedTokens {
+export function issueTokenPair(user: { id: string; roles: RoleCode[] }): IssuedTokens {
   const { token, jti, expiresAt } = signRefreshToken(user.id);
   return {
     accessToken: signAccessToken(user),

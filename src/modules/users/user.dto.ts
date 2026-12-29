@@ -1,7 +1,6 @@
-import { Role, type User } from '@prisma/client';
+import type { RoleCode, UserStatus } from '@prisma/client';
 import { z } from 'zod';
-
-const roleSchema = z.nativeEnum(Role);
+import type { UserWithRoles } from './user.repository.js';
 
 export const userIdParamsSchema = z.object({
   id: z.string().uuid(),
@@ -17,7 +16,6 @@ export const updateUserSchema = z
     name: z.string().trim().min(2).max(100).optional(),
     email: z.string().trim().toLowerCase().email().max(255).optional(),
     password: z.string().min(8).max(128).optional(),
-    role: roleSchema.optional(),
   })
   .refine((data) => Object.keys(data).length > 0, {
     message: 'At least one field must be provided',
@@ -31,18 +29,20 @@ export interface UserResponseDTO {
   id: string;
   email: string;
   name: string;
-  role: 'USER' | 'ADMIN';
+  status: UserStatus;
+  roles: RoleCode[];
   createdAt: Date;
   updatedAt: Date;
 }
 
 /** Mapper: không bao giờ trả passwordHash ra ngoài. */
-export function toUserResponse(user: User): UserResponseDTO {
+export function toUserResponse(user: UserWithRoles): UserResponseDTO {
   return {
     id: user.id,
     email: user.email,
     name: user.name,
-    role: user.role,
+    status: user.status,
+    roles: user.userRoles.map((ur) => ur.role.code),
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
   };

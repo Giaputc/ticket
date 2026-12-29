@@ -1,9 +1,8 @@
 import type { AuthUser } from '../../common/types/auth.js';
-import type { UpdateUserInput, UserListQuery } from './user.dto.js';
-import { toUserResponse, type UserResponseDTO } from './user.dto.js';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../../common/errors/AppError.js';
-import { userRepository, type UserRepository } from './user.repository.js';
 import { hashPassword } from '../../common/utils/password.js';
+import { toUserResponse, type UpdateUserInput, type UserListQuery, type UserResponseDTO } from './user.dto.js';
+import { userRepository, type UserRepository } from './user.repository.js';
 
 export interface PaginatedUsers {
   items: UserResponseDTO[];
@@ -40,10 +39,6 @@ export class UserService {
   async update(id: string, input: UpdateUserInput, actor: AuthUser): Promise<UserResponseDTO> {
     this.assertCanAccess(id, actor);
 
-    if (input.role !== undefined && actor.role !== 'ADMIN') {
-      throw new ForbiddenError('Only ADMIN can change roles');
-    }
-
     if (input.email) {
       const existing = await this.users.findByEmail(input.email);
       if (existing && existing.id !== id) {
@@ -55,7 +50,6 @@ export class UserService {
     const user = await this.users.update(id, {
       ...(input.name !== undefined ? { name: input.name } : {}),
       ...(input.email !== undefined ? { email: input.email } : {}),
-      ...(input.role !== undefined ? { role: input.role } : {}),
       ...(passwordHash ? { passwordHash } : {}),
     });
 
@@ -74,7 +68,7 @@ export class UserService {
   }
 
   private assertCanAccess(id: string, actor: AuthUser): void {
-    if (actor.role !== 'ADMIN' && actor.id !== id) {
+    if (!actor.roles.includes('ADMIN') && actor.id !== id) {
       throw new ForbiddenError('You can only access your own user profile');
     }
   }

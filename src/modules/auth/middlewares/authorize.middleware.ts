@@ -1,14 +1,14 @@
-import type { Role } from '@prisma/client';
+import type { RoleCode } from '@prisma/client';
 import type { RequestHandler } from 'express';
 import { ForbiddenError, UnauthorizedError } from '../../../common/errors/AppError.js';
 
-export function authorize(...roles: Role[]): RequestHandler {
+export function authorize(...roles: RoleCode[]): RequestHandler {
   return (req, _res, next) => {
     if (!req.user) {
       next(new UnauthorizedError());
       return;
     }
-    if (!roles.includes(req.user.role)) {
+    if (!roles.some((role) => req.user?.roles.includes(role))) {
       next(new ForbiddenError(`Required role: ${roles.join(' or ')}`));
       return;
     }
